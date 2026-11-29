@@ -470,6 +470,7 @@ func (e *Engine) workStatus(cs *convState) string {
 	e.mu.Lock()
 	label, state, cwd, running, paused := cs.label, cs.state, cs.cwd, cs.running != nil, cs.paused
 	autoParkOff := cs.autoParkOff
+	activity := e.runActivityLocked(cs)
 	e.mu.Unlock()
 	info := e.turnInfo(cs.id)
 	var queued, unsent, unconfirmed int
@@ -497,6 +498,9 @@ func (e *Engine) workStatus(cs *convState) string {
 		p = " Auto-start is paused (`helper unpause`)."
 	}
 	text := fmt.Sprintf("%s (%s): %s, %d queued. Directory: `%s`.%s Auto park: %s.", label, state, run, queued, cwd, p, autoParkValue(autoParkOff))
+	if activity != "" {
+		text += " " + activity
+	}
 	if unconfirmed > 0 {
 		text += fmt.Sprintf(" Delivery: %d awaiting send, %d unconfirmed (retained without automatic resend; later messages can continue).", unsent, unconfirmed)
 	}

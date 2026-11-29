@@ -151,6 +151,7 @@ func summarize(label, thread string, u transcript.ChatUsage) chatUsage {
 func (e *Engine) workStats(ctx context.Context, cs *convState) string {
 	e.mu.Lock()
 	label, thread := cs.label, strings.TrimSpace(cs.threadID)
+	activity := e.runActivityLocked(cs)
 	e.mu.Unlock()
 	lines := []string{statsTitle, "", "Session: " + label}
 	if thread != "" {
@@ -169,6 +170,9 @@ func (e *Engine) workStats(ctx context.Context, cs *convState) string {
 		if id := strings.TrimSpace(latest[0].CodexTurnID); id != "" {
 			lines = append(lines, "", "Latest Codex turn: "+id)
 		}
+	}
+	if activity != "" {
+		lines = append(lines, "", "Running request: "+activity)
 	}
 	if thread == "" {
 		return strings.Join(append(lines, "", "Token stats unavailable: this Work chat does not have a linked Codex thread yet."), "\n")

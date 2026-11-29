@@ -17,6 +17,61 @@ import (
 	"github.com/baaaaaaaka/codex-helper/internal/e2e/rollout"
 )
 
+func TestWorkCommandsReportRunningRequestActivity(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "core.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Acquire(store.Ident{Host: "test", PID: 1, BootID: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	cs := &convState{label: "s001"}
+	if err := st.Update(func(tx *store.Tx) error {
+		id, err := tx.CreateConversation(store.NewConversation{Label: cs.label, Kind: store.KindWork, Channel: "teams", ExtChatID: "work"})
+		cs.id = id
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(10000, 0)
+	e := &Engine{
+		st: st, now: func() time.Time { return now },
+		t:               Timing{SilenceHint: 10 * time.Second, SilenceStuck: 20 * time.Second},
+		questionWaiting: make(map[int64]bool),
+	}
+	for _, test := range []struct {
+		name       string
+		quiet      time.Duration
+		wait       time.Duration
+		question   bool
+		want       string
+		wantAbsent string
+	}{
+		{name: "recent activity", quiet: time.Second, wantAbsent: "No Codex activity"},
+		{name: "quiet", quiet: 10 * time.Second, want: "No Codex activity for", wantAbsent: "may be stuck"},
+		{name: "suspected stall", quiet: 25 * time.Second, want: "It may be stuck."},
+		{name: "explicit wait", quiet: time.Minute, wait: time.Second, want: "Waiting for a scheduled tool.", wantAbsent: "may be stuck"},
+		{name: "expired explicit wait", quiet: time.Minute, wait: -25 * time.Second, want: "No Codex activity for", wantAbsent: "may be stuck"},
+		{name: "user question", quiet: time.Minute, question: true, want: "Waiting for your response.", wantAbsent: "may be stuck"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cs.running = &runState{}
+			cs.running.lastEvent.Store(ms(now.Add(-test.quiet)))
+			if test.wait != 0 {
+				cs.running.waitID, cs.running.waitUntil = "sleep", now.Add(test.wait)
+			}
+			e.questionWaiting[cs.id] = test.question
+			for _, report := range []string{e.workStatus(cs), e.workStats(t.Context(), cs)} {
+				if (test.want != "" && !strings.Contains(report, test.want)) ||
+					(test.wantAbsent != "" && strings.Contains(report, test.wantAbsent)) {
+					t.Fatalf("expected %q and no %q in %q", test.want, test.wantAbsent, report)
+				}
+			}
+		})
+	}
+}
+
 func TestScheduledPresentationLeavesOrdinaryMessagesUnchanged(t *testing.T) {
 	for _, doc := range []channel.RichDoc{answerDoc("中文回答"), statusDoc("progress"), userDoc("question")} {
 		got := scheduledDoc(doc, transcript.Output{})

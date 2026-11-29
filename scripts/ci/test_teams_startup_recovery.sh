@@ -14,7 +14,7 @@ run_tests() {
   local -a names
   IFS=',' read -r -a names <<< "$required"
   for expected in "${names[@]}"; do
-    if ! printf '%s\n' "$listed" | grep -Fxq "$expected"; then
+    if ! grep -Fxq "$expected" <<< "$listed"; then
       echo "required startup recovery test is missing: $package/$expected" >&2
       exit 1
     fi

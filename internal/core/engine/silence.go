@@ -9,6 +9,38 @@ import (
 	"github.com/baaaaaaaka/codex-helper/internal/core/store"
 )
 
+// runActivityLocked describes the current helper-owned turn using the same
+// clock and thresholds as its silence notices. The caller holds e.mu.
+func (e *Engine) runActivityLocked(cs *convState) string {
+	rs := cs.running
+	if rs == nil || rs.cancelled || rs.switching {
+		return ""
+	}
+	if e.questionWaiting[cs.id] {
+		return "Waiting for your response."
+	}
+	now := e.now()
+	if now.Before(rs.waitUntil) {
+		return "Waiting for a scheduled tool."
+	}
+	last := rs.lastEvent.Load()
+	if last <= 0 {
+		return ""
+	}
+	quiet := now.Sub(fromMS(max(last, ms(rs.waitUntil))))
+	if rs.waitID == "" && e.t.SilenceStuck > 0 && quiet >= e.t.SilenceStuck {
+		return "No Codex activity for " + quietDuration(quiet) + ". It may be stuck."
+	}
+	hint := e.t.SilenceHint
+	if rs.waitID != "" && hint <= 0 {
+		hint = e.t.SilenceStuck
+	}
+	if hint > 0 && quiet >= hint {
+		return "No Codex activity for " + quietDuration(quiet) + "."
+	}
+	return ""
+}
+
 // watchSilence posts the R-19 hints while a turn's Codex stays silent. It
 // never stops the turn (F-TRN-18, v0.1.20 parity: "I will not retry
 // automatically"; only the user's `helper cancel running` stops it). The

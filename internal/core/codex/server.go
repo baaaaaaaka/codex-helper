@@ -424,6 +424,9 @@ func (s *Server) handleLine(line []byte) {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
+			if isApprovalRequest(m) {
+				s.logApproval(m, "received")
+			}
 			s.answer(m)
 		}()
 	case m.Method != "":
@@ -485,6 +488,7 @@ func (s *Server) handleLine(line []byte) {
 }
 
 func (s *Server) answer(m wireMsg) {
+	approval := isApprovalRequest(m)
 	var p struct {
 		Thread string `json:"threadId"`
 	}
@@ -496,7 +500,14 @@ func (s *Server) answer(m wireMsg) {
 	}
 	s.mu.Unlock()
 	if hidden {
-		_ = s.write(wireMsg{ID: m.ID, Error: &RPCError{Code: -32601, Message: "interaction disabled for temporary title"}})
+		err := s.write(wireMsg{ID: m.ID, Error: &RPCError{Code: -32601, Message: "interaction disabled for temporary title"}})
+		if approval {
+			event := "error reply written"
+			if err != nil {
+				event = "reply write failed"
+			}
+			s.logApproval(m, event)
+		}
 		return
 	}
 
@@ -504,6 +515,9 @@ func (s *Server) answer(m wireMsg) {
 		return
 	}
 	if s.cfg.IgnoreServerRequest != nil && s.cfg.IgnoreServerRequest(m.Params) {
+		if approval {
+			s.logApproval(m, "left to attached TUI")
+		}
 		return
 	}
 	s.mu.Lock()
@@ -527,8 +541,20 @@ func (s *Server) answer(m wireMsg) {
 	default:
 		reply.Result = res
 	}
-	if err := s.write(reply); err != nil && !s.Exited() {
-		fmt.Fprintf(s.cfg.Log, "codex: answer %s: %v\n", m.Method, err)
+	writeErr := s.write(reply)
+	if approval {
+		event := "reply written"
+		switch {
+		case writeErr != nil:
+			event = "reply write failed"
+		case reply.Error != nil:
+			event = "error reply written"
+		case s.cfg.OnServerRequest == nil:
+			event = "auto-approval reply written"
+		}
+		s.logApproval(m, event)
+	} else if writeErr != nil && !s.Exited() {
+		fmt.Fprintf(s.cfg.Log, "codex: answer %s: %v\n", m.Method, writeErr)
 	}
 }
 

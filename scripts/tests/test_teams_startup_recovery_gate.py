@@ -57,7 +57,7 @@ for line in SCRIPT.read_text().splitlines():
 ALL_NAMES = sorted({name for entries in CONTRACTS.values() for _, _, names, _ in entries for name in names.split(",")})
 
 class StartupRecoveryGateTests(unittest.TestCase):
-    def run_gate(self, mode, *, missing="", fail=False, skip=False):
+    def run_gate(self, mode, *, missing="", fail=False, skip=False, long_list=False):
         shell = shutil.which("bash")
         if os.name == "nt":
             # PowerShell may find WSL's bash.exe before Git Bash. Use the
@@ -76,6 +76,8 @@ with open(os.environ['CALL_LOG'],'a') as f:
     f.write(json.dumps(sys.argv[1:])+'\\n')
 if '-list' in sys.argv:
     print('\\n'.join(n for n in json.loads(os.environ['TEST_NAMES']) if n != os.environ['MISSING']))
+    if os.environ['LONG_LIST'] == '1':
+        print('TestUnrelatedFixture\\n' * 10000)
     sys.exit(0)
 if any('Test(EntryMigration|EntryWatchdogRuntime|EntryTypedSQLite)' in arg for arg in sys.argv):
     count = next((int(arg.split('=', 1)[1]) for arg in sys.argv if arg.startswith('-count=')), 1)
@@ -94,7 +96,8 @@ sys.exit(int(os.environ['FAIL_TEST']))
             env = os.environ.copy()
             env.update(CXP_CI_GO_BIN=fake.as_posix(), CALL_LOG=str(log),
                        TEST_NAMES=json.dumps(ALL_NAMES), MISSING=missing,
-                       FAIL_TEST="1" if fail else "0", SKIP_RESULT=str(skip))
+                       FAIL_TEST="1" if fail else "0", SKIP_RESULT=str(skip),
+                       LONG_LIST="1" if long_list else "0")
             p = subprocess.run([shell, SCRIPT.as_posix(), mode], cwd=ROOT, env=env,
                                capture_output=True, text=True)
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -115,7 +118,7 @@ sys.exit(int(os.environ['FAIL_TEST']))
         self.assertTrue(all("-count=1" in c for c in executed))
 
     def test_e2e_contracts_are_repeated(self):
-        p, calls = self.run_gate("e2e")
+        p, calls = self.run_gate("e2e", long_list=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         executed = [c for c in calls if "-run" in c]
         self.assertEqual(len(executed), len(CONTRACTS["e2e"]))

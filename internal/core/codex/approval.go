@@ -20,6 +20,31 @@ const (
 	methodLegacyPatchApproval = "applyPatchApproval"
 )
 
+func isApprovalRequest(m wireMsg) bool {
+	switch m.Method {
+	case methodCommandApproval, methodFileChangeApproval, methodPermissionsApproval,
+		methodLegacyExecApproval, methodLegacyPatchApproval:
+		return true
+	case methodMCPElicitation:
+		ok, _ := isMCPToolApproval(m.Params)
+		return ok
+	default:
+		return false
+	}
+}
+
+// Log only correlation fields. Approval params and replies may contain
+// commands, paths, permission grants, or other private data.
+func (s *Server) logApproval(m wireMsg, event string) {
+	var p struct {
+		ThreadID string `json:"threadId"`
+		TurnID   string `json:"turnId"`
+	}
+	_ = json.Unmarshal(m.Params, &p)
+	fmt.Fprintf(s.cfg.Log, "codex: approval %s pid=%d request=%s thread=%q turn=%q method=%s\n",
+		event, s.PID(), m.ID, p.ThreadID, p.TurnID, m.Method)
+}
+
 // AutoApprove returns the response to a server request, or handled=false.
 func AutoApprove(method string, params json.RawMessage) (result json.RawMessage, handled bool, err error) {
 	switch strings.TrimSpace(method) {

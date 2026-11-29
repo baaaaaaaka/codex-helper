@@ -219,7 +219,16 @@ func (s *Server) ApplyThreadSettings(ctx context.Context, threadID, model, effor
 	matches := func(info ThreadInfo) bool {
 		return (model == "" || info.Model == model) && (effort == "" || info.Effort == effort)
 	}
-	if matches(s.Info(threadID)) {
+	info := s.Info(threadID)
+	if model != "" && info.Model == "" {
+		// A thread opened by another client can already be loaded without
+		// this connection having seen a settings snapshot.
+		if _, err := s.ThreadResume(ctx, threadID); err != nil {
+			return fmt.Errorf("read effective model settings: %w", err)
+		}
+		info = s.Info(threadID)
+	}
+	if matches(info) {
 		return nil
 	}
 	updated := make(chan struct{}, 1)
@@ -247,7 +256,27 @@ func (s *Server) ApplyThreadSettings(ctx context.Context, threadID, model, effor
 		case <-s.Done():
 			return ErrExited
 		case <-wait.Done():
-			return fmt.Errorf("Codex reported %s/%s, expected %s/%s: %w", info.Model, info.Effort, model, effort, wait.Err())
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("wait for effective model settings: %w", err)
+			}
+			if matches(s.Info(threadID)) {
+				return nil
+			}
+			// On an unchanged update, Codex can acknowledge the request
+			// without sending a notification. Read the current native values.
+			check, cancelCheck := context.WithTimeout(ctx, 5*time.Second)
+			defer cancelCheck()
+			if _, err := s.ThreadResume(check, threadID); err != nil {
+				return fmt.Errorf("confirm effective model settings: %w", err)
+			}
+			info = s.Info(threadID)
+			if matches(info) {
+				return nil
+			}
+			if info.Model == "" {
+				return fmt.Errorf("Codex did not report effective settings (expected %q / %q)", model, effort)
+			}
+			return fmt.Errorf("effective model settings are %q / %q, expected %q / %q", info.Model, info.Effort, model, effort)
 		}
 	}
 }

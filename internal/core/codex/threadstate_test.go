@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -103,4 +104,87 @@ func TestApplyThreadSettingsRequiresNativeSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestApplyThreadSettingsConfirmsWithoutNotification(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		cached       string
+		native       string
+		wantMismatch bool
+	}{
+		{name: "empty cache already matches", native: "new-model"},
+		{name: "stale cache after an acknowledged no-op", cached: "old-model", native: "new-model"},
+		{name: "native snapshot still differs", cached: "old-model", native: "old-model", wantMismatch: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := goalTestServer()
+				s.subs = make(map[string]map[int]func(Notification))
+				r, w := io.Pipe()
+				defer r.Close()
+				defer w.Close()
+				s.in = w
+				if test.cached != "" {
+					s.setSettings("thread", test.cached, nil, nil)
+				}
+				wire := make(chan error, 1)
+				go func() {
+					defer r.Close()
+					decoder := json.NewDecoder(r)
+					read := func(method string) (wireMsg, error) {
+						var request wireMsg
+						if err := decoder.Decode(&request); err != nil {
+							return request, err
+						}
+						if request.Method != method {
+							return request, fmt.Errorf("method = %q, want %q", request.Method, method)
+						}
+						return request, nil
+					}
+					if test.cached != "" {
+						request, err := read("thread/settings/update")
+						if err != nil {
+							wire <- err
+							return
+						}
+						s.handleLine([]byte(fmt.Sprintf(`{"id":%s,"result":{}}`, request.ID)))
+					}
+					request, err := read("thread/resume")
+					if err != nil {
+						wire <- err
+						return
+					}
+					var params struct {
+						ExcludeTurns bool `json:"excludeTurns"`
+					}
+					if err := json.Unmarshal(request.Params, &params); err != nil || !params.ExcludeTurns {
+						wire <- fmt.Errorf("expected a metadata-only resume, got %s (%v)", request.Params, err)
+						return
+					}
+					s.handleLine([]byte(fmt.Sprintf(`{"id":%s,"result":{"thread":{"id":"thread"},"model":%q,"reasoningEffort":"high"}}`, request.ID, test.native)))
+					wire <- nil
+				}()
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				err := s.ApplyThreadSettings(ctx, "thread", "new-model", "high")
+				synctest.Wait()
+				select {
+				case wireErr := <-wire:
+					if wireErr != nil {
+						t.Fatal(wireErr)
+					}
+				default:
+					t.Fatalf("did not read a native snapshot: %v", err)
+				}
+				if test.wantMismatch {
+					if err == nil || !strings.Contains(err.Error(), `effective model settings are "old-model" / "high"`) {
+						t.Fatalf("expected a settings mismatch, got %v", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
 }

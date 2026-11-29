@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"sync/atomic"
@@ -12,6 +13,33 @@ type replySink chan []byte
 
 func (r replySink) Write(b []byte) (int, error) { r <- append([]byte(nil), b...); return len(b), nil }
 func (r replySink) Close() error                { return nil }
+
+func TestApprovalLogRecordsDeliveryWithoutPayload(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		attached bool
+		outcome  string
+	}{
+		{"auto-approved", false, "auto-approval reply written"},
+		{"attached TUI", true, "left to attached TUI"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var log bytes.Buffer
+			s := &Server{pid: 42, in: make(replySink, 1), cfg: Config{
+				Log: &log,
+				IgnoreServerRequest: func(json.RawMessage) bool {
+					return test.attached
+				},
+			}}
+			s.handleLine([]byte(`{"id":19,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn","command":"private command"}}`))
+			s.wg.Wait()
+			want := " pid=42 request=19 thread=\"thread\" turn=\"turn\" method=item/commandExecution/requestApproval\n"
+			if got := log.String(); got != "codex: approval received"+want+"codex: approval "+test.outcome+want {
+				t.Fatalf("unexpected approval log:\n%s", got)
+			}
+		})
+	}
+}
 
 func TestSharedApprovalTransfersWhenTUICloses(t *testing.T) {
 	for _, resolved := range []bool{false, true} {
