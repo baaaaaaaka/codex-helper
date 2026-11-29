@@ -17,7 +17,7 @@ Auto-updated by `.github/workflows/codex-release-monitor.yml`.
 | 0.173.0-alpha.1 | pass | pass | pass | pass | pass | pass | 2026-11-20T10:44:58Z |
 | 0.172.0 | pass | pass | pass | pass | pass | pass | 2026-11-27T12:52:58Z |
 | 0.172.0-alpha.2 | pass | pass | pass | pass | pass | pass | 2026-11-19T21:56:09Z |
-| 0.171.0 | pass | pass | pass | pass | pass | pass | 2026-11-26T11:40:55Z |
+| 0.171.0 | pass | pass | pass | pass | pass | pass | 2026-11-29T18:23:31Z |
 | 0.171.0-alpha.13 | pass | pass | pass | pass | pass | pass | 2026-11-18T07:53:14Z |
 | 0.171.0-alpha.12 | pass | pass | pass | pass | pass | pass | 2026-11-17T18:26:07Z |
 | 0.171.0-alpha.11 | pass | pass | pass | pass | pass | pass | 2026-11-17T08:45:09Z |
