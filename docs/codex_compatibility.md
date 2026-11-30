@@ -4,7 +4,7 @@ Auto-updated by `.github/workflows/codex-release-monitor.yml`.
 
 | Codex version | linux | mac | windows | centos7 | rockylinux8 | ubuntu20.04 | last_tested_utc |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0.174.0-alpha.9 | pass | pass | pass | pass | pass | pass | 2026-11-27T21:44:59Z |
+| 0.174.0-alpha.9 | pass | pass | pass | pass | pass | pass | 2026-11-30T22:47:03Z |
 | 0.174.0-alpha.8 | pass | pass | pass | pass | pass | pass | 2026-11-27T03:22:36Z |
 | 0.174.0-alpha.7 | pass | pass | pass | pass | pass | pass | 2026-11-26T11:40:55Z |
 | 0.174.0-alpha.6 | pass | pass | pass | pass | pass | pass | 2026-11-26T02:33:18Z |
@@ -15,7 +15,7 @@ Auto-updated by `.github/workflows/codex-release-monitor.yml`.
 | 0.173.0-alpha.4 | pass | pass | pass | pass | pass | pass | 2026-11-21T07:30:53Z |
 | 0.173.0-alpha.3 | pass | pass | pass | pass | pass | pass | 2026-11-21T00:26:24Z |
 | 0.173.0-alpha.1 | pass | pass | pass | pass | pass | pass | 2026-11-20T10:44:58Z |
-| 0.172.0 | pass | pass | pass | pass | pass | pass | 2026-11-27T12:52:58Z |
+| 0.172.0 | pass | pass | pass | pass | pass | pass | 2026-11-30T22:47:03Z |
 | 0.172.0-alpha.2 | pass | pass | pass | pass | pass | pass | 2026-11-19T21:56:09Z |
 | 0.171.0 | pass | pass | pass | pass | pass | pass | 2026-11-29T18:23:31Z |
 | 0.171.0-alpha.13 | pass | pass | pass | pass | pass | pass | 2026-11-18T07:53:14Z |
@@ -27,7 +27,7 @@ Auto-updated by `.github/workflows/codex-release-monitor.yml`.
 | 0.171.0-alpha.5 | pass | pass | pass | pass | pass | pass | 2026-11-14T03:50:52Z |
 | 0.171.0-alpha.4 | pass | pass | pass | pass | pass | pass | 2026-11-13T23:46:26Z |
 | 0.171.0-alpha.2 | pass | pass | pass | pass | pass | pass | 2026-11-13T10:38:53Z |
-| 0.170.0 | pass | pass | pass | pass | pass | pass | 2026-11-27T21:44:59Z |
+| 0.170.0 | pass | pass | pass | pass | pass | pass | 2026-11-30T22:47:03Z |
 | 0.170.0-alpha.4 | pass | pass | pass | pass | pass | pass | 2026-11-13T03:03:10Z |
 | 0.170.0-alpha.3 | pass | pass | pass | pass | pass | pass | 2026-11-12T22:34:10Z |
 | 0.170.0-alpha.2 | pass | pass | pass | pass | pass | pass | 2026-11-12T08:33:43Z |
