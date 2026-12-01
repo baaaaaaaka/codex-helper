@@ -13,6 +13,16 @@ func init() {
 	teamsWindowsBridgeExitProbe = openTeamsWindowsBridgeExitProbe
 }
 
+// Windows process creation timestamps can lead Go's wall clock; lease records
+// also truncate their wall time to milliseconds. Allow a small bounded skew.
+// A false match only delays restart confirmation: this probe never signals a
+// process, and lease fencing remains authoritative.
+const teamsWindowsProcessClockTolerance = 20 * time.Millisecond
+
+func teamsWindowsProcessCreatedAfterLease(created time.Time, wall int64) bool {
+	return created.After(time.UnixMilli(wall).Add(teamsWindowsProcessClockTolerance))
+}
+
 func openTeamsWindowsBridgeExitProbe(owner lease.Record) (func() bool, func()) {
 	if owner.PID <= 0 || owner.Wall <= 0 {
 		return nil, nil
@@ -23,7 +33,7 @@ func openTeamsWindowsBridgeExitProbe(owner lease.Record) (func() bool, func()) {
 	}
 	var created, exited, kernel, user windows.Filetime
 	if windows.GetProcessTimes(process, &created, &exited, &kernel, &user) != nil ||
-		time.Unix(0, created.Nanoseconds()).After(time.UnixMilli(owner.Wall).Add(time.Millisecond)) {
+		teamsWindowsProcessCreatedAfterLease(time.Unix(0, created.Nanoseconds()), owner.Wall) {
 		_ = windows.CloseHandle(process)
 		return nil, nil
 	}

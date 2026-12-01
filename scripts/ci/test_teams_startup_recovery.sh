@@ -47,6 +47,7 @@ case "$mode" in
     run_tests ./internal/cli '^TestTeamsServiceWindowsRestart(HandoffContract|UsesInstalledState)$' 'TestTeamsServiceWindowsRestartHandoffContract,TestTeamsServiceWindowsRestartUsesInstalledState' 1
     if [[ "${OS:-}" == Windows_NT ]]; then
       run_tests ./internal/cli '^TestTeamsServiceWindowsNativeScheduledRestartHandoff$' 'TestTeamsServiceWindowsNativeScheduledRestartHandoff' 1
+      run_tests ./internal/cli '^TestTeamsServiceWindowsNativeProcessCreationTimeTolerance$' 'TestTeamsServiceWindowsNativeProcessCreationTimeTolerance' 1
       run_tests ./internal/cli '^TestTeamsServiceWindowsNativePinsOldProcess$' 'TestTeamsServiceWindowsNativePinsOldProcess' 1000
     fi
     run_tests ./internal/core/store '^TestRecovery' 'TestRecoveryEvidenceBoundedAtomicAndDurable,TestRecoveryPointReadsDoNotWrite,TestRecoveryBudgetAndCancelSurviveProbeAndReopen' 1

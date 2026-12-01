@@ -108,14 +108,14 @@ sys.exit(int(os.environ['FAIL_TEST']))
         self.assertEqual(p.returncode, 0, p.stderr)
         executed = [c for c in calls if "-run" in c]
         expected = [
-            package
-            for package, pattern, _, _ in CONTRACTS["unit"]
+            (package, count)
+            for package, pattern, _, count in CONTRACTS["unit"]
             if os.environ.get("OS") == "Windows_NT"
             or not pattern.startswith("^TestTeamsServiceWindowsNative")
         ]
-        self.assertEqual([c[1] for c in executed], expected)
+        self.assertEqual([(c[1], next(arg.split("=", 1)[1] for arg in c if arg.startswith("-count=")))
+                          for c in executed], expected)
         self.assertTrue({"./internal/helperruntime", "./internal/core/store", "./internal/core/migrate", "./internal/updatestate", "./internal/config", "./internal/cli"}.issubset(c[1] for c in executed))
-        self.assertTrue(all("-count=1" in c for c in executed))
 
     def test_e2e_contracts_are_repeated(self):
         p, calls = self.run_gate("e2e", long_list=True)

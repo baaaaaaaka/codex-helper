@@ -103,6 +103,27 @@ type teamsWindowsHandoffTestBackend struct {
 	task string // quoted unique fixture name
 }
 
+func TestTeamsServiceWindowsNativeProcessCreationTimeTolerance(t *testing.T) {
+	wall := time.UnixMilli(1_700_000_000_000)
+	for _, tc := range []struct {
+		name   string
+		offset time.Duration
+		reject bool
+	}{
+		{"before lease", -time.Second, false},
+		{"observed clock skew", 2 * time.Millisecond, false},
+		{"at tolerance", teamsWindowsProcessClockTolerance, false},
+		{"after tolerance", teamsWindowsProcessClockTolerance + 100*time.Nanosecond, true},
+		{"new process", time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := teamsWindowsProcessCreatedAfterLease(wall.Add(tc.offset), wall.UnixMilli()); got != tc.reject {
+				t.Fatalf("reject = %v, want %v", got, tc.reject)
+			}
+		})
+	}
+}
+
 func (b teamsWindowsHandoffTestBackend) Run(ctx context.Context, action string) ([]byte, error) {
 	if action != "restart" {
 		return nil, fmt.Errorf("unexpected action %q", action)
@@ -129,6 +150,10 @@ func TestTeamsServiceWindowsNativePinsOldProcess(t *testing.T) {
 		_ = child.Wait()
 	})
 	owner := lease.Record{PID: child.Process.Pid, Wall: time.Now().UnixMilli()}
+	if probe, release := openTeamsWindowsBridgeExitProbe(lease.Record{PID: owner.PID, Wall: owner.Wall - 1000}); probe != nil {
+		release()
+		t.Fatal("pinned a process created after the lease")
+	}
 	exited, release := openTeamsWindowsBridgeExitProbe(owner)
 	if exited == nil {
 		process, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(owner.PID))
