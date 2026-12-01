@@ -3,6 +3,7 @@ package faults
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +64,10 @@ func TestR12_Read429DoesNotBlockWrites(t *testing.T) {
 		Guarantees: []string{"R-12"},
 		Title:      "all message-list reads throttled (429, Retry-After 30s) while answers are pending",
 		Budget:     120 * time.Second,
+		Golden: harness.GoldenOptions{Races: []harness.Race{{
+			First: "Pending answer E2E-R12-pendingA-1", Second: "Pending answer E2E-R12-pendingB-2",
+			Reason: "independent answers can finish in either order",
+		}}},
 	})
 	defer s.Finish()
 	control := steps.ReadyControlChat(s)
@@ -76,6 +81,13 @@ func TestR12_Read429DoesNotBlockWrites(t *testing.T) {
 	steps.MustPost(s, b.ID, "Pending answer "+tokB)
 	s.WaitCodexCalls(tokA, 1, steps.AnswerTimeout)
 	s.WaitCodexCalls(tokB, 1, steps.AnswerTimeout)
+	// Settle initial receipts before throttling reads. Otherwise the fault
+	// races receipt lookup and changes how the receipt is delivered.
+	for _, item := range []struct{ chat, token string }{{a.ID, tokA}, {b.ID, tokB}} {
+		if !steps.WaitPromptConfirmation(s, item.chat, "Request accepted.", steps.AnswerTimeout) {
+			t.Fatal("prompt confirmation did not settle before read throttle")
+		}
+	}
 
 	throttle := s.Graph.AddFault(fakegraph.Fault{
 		Name: "read-429", Kind: fakegraph.FaultStatus, Status: http.StatusTooManyRequests, RetryAfter: 30 * time.Second,
@@ -116,4 +128,13 @@ func TestR12_Read429DoesNotBlockWrites(t *testing.T) {
 		fmt.Sprintf("<= %d throttled reads per chat in %s", allowed+1, window.Round(time.Second)),
 		fmt.Sprintf("worst chat %q: %d throttled reads", worstChat, worst))
 	throttle.Disarm()
+	// The automatic title update follows the answer and can be delayed by
+	// read throttling. Wait for both titles before comparing the transcript;
+	// the answer and Retry-After checks above still run under the fault.
+	for _, item := range []struct{ chat, token string }{{a.ID, tokA}, {b.ID, tokB}} {
+		s.Require("chat title settled after read throttle", steps.AnswerTimeout, func() (bool, string) {
+			chat, ok := s.Graph.Chat(item.chat)
+			return ok && strings.Contains(chat.Topic, item.token), chat.Topic
+		})
+	}
 }
