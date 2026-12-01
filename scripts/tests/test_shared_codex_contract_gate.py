@@ -25,7 +25,7 @@ cat > "$out" <<'SCRIPT'
 case "$0" in
   */probe) printf '%s\\n' TestRealCodexNewChatTUI TestRealCodexGatewayRecoveryTUI TestRealCodexAAASharedTUI ;;
   */agent) printf '%s\\n' TestRealCodexSharedTUIThreadBinding TestRealCodexGoalDisabledStop TestRealCodexGoalReadDoesNotLoadExecution TestRealCodexGoalSwitchAndPause ;;
-  */client) printf '%s\\n' TestRealCodexSharedModelSwitch TestRealCodexSharedSwitchInputBoundary TestRealCodexGoalReadWithoutResume ;;
+  */client) printf '%s\\n' TestRealCodexSharedModelSwitch TestRealCodexSharedSwitchInputBoundary TestRealCodexSharedObserveSteer TestRealCodexGoalReadWithoutResume ;;
 esac
 SCRIPT
 chmod +x "$out"
@@ -47,7 +47,7 @@ esac
             env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""), TMPDIR=tmp)
             passed_ui = "--- PASS: TestRealCodexNewChatTUI (0.1s)\n--- PASS: TestRealCodexGatewayRecoveryTUI (0.1s)\n--- PASS: TestRealCodexAAASharedTUI (0.1s)"
             passed_switch = "--- PASS: TestRealCodexSharedModelSwitch (0.1s)\n--- PASS: TestRealCodexSharedSwitchInputBoundary (0.1s)"
-            passed_switch += "\n--- PASS: TestRealCodexGoalReadWithoutResume (0.1s)"
+            passed_switch += "\n--- PASS: TestRealCodexSharedObserveSteer (0.1s)\n--- PASS: TestRealCodexGoalReadWithoutResume (0.1s)"
             passed_agent = "--- PASS: TestRealCodexGoalDisabledStop (0.1s)\n--- PASS: TestRealCodexGoalReadDoesNotLoadExecution (0.1s)"
             passed_agent += "\n--- PASS: TestRealCodexGoalSwitchAndPause (0.1s)"
             cases = (
@@ -61,6 +61,7 @@ esac
                 (passed_ui, "--- PASS: TestRealCodexSharedModelSwitch (0.1s)\n--- SKIP: TestRealCodexSharedSwitchInputBoundary (0.1s)", False),
                 (passed_ui, "--- PASS: TestRealCodexSharedModelSwitch (0.1s)", False),
                 (passed_ui, "testing: warning: no tests to run", False),
+                (passed_ui, passed_switch.replace("--- PASS: TestRealCodexSharedObserveSteer", "--- SKIP: TestRealCodexSharedObserveSteer"), False),
             )
             for output, switch_output, expected in cases:
                 result = subprocess.run(["bash", "scripts/ci/run_shared_codex_contracts.sh", str(codex)],
