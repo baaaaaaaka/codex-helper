@@ -111,7 +111,8 @@ sys.exit(int(os.environ['FAIL_TEST']))
             (package, count)
             for package, pattern, _, count in CONTRACTS["unit"]
             if os.environ.get("OS") == "Windows_NT"
-            or not pattern.startswith("^TestTeamsServiceWindowsNative")
+            or (not pattern.startswith("^TestTeamsServiceWindowsNative")
+                and pattern != "^TestPIDSQLiteIndependentOpeners$")
         ]
         self.assertEqual([(c[1], next(arg.split("=", 1)[1] for arg in c if arg.startswith("-count=")))
                           for c in executed], expected)

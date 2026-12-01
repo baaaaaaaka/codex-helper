@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func testPIDRecords(t *testing.T, path string) []pidRecord {
@@ -59,23 +60,43 @@ func TestConcurrentPIDFileWritesStayValid(t *testing.T) {
 
 func TestPIDSQLiteIndependentOpeners(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pids.sqlite")
+	type result struct {
+		open, write time.Duration
+		stage       string
+		err         error
+	}
+	var results [4]result
 	var wg sync.WaitGroup
 	for i := range 4 {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
+			started := time.Now()
 			db, err := openPIDDatabase(path)
+			results[i].open = time.Since(started)
 			if err != nil {
-				t.Error(err)
+				results[i].stage, results[i].err = "open", err
 				return
 			}
 			defer db.Close()
+			started = time.Now()
 			if _, err := db.Exec(pidPut, 1000+i, "start", fmt.Sprint(i), "boot", "ns"); err != nil {
-				t.Error(err)
+				results[i].stage, results[i].err = "write", err
 			}
+			results[i].write = time.Since(started)
 		}(i)
 	}
 	wg.Wait()
+	for i, r := range results {
+		if r.err != nil {
+			t.Errorf("writer %d %s failed: %v", i, r.stage, r.err)
+		}
+	}
+	if t.Failed() {
+		for i, r := range results {
+			t.Logf("writer %d: open=%s write=%s stage=%s err=%v", i, r.open, r.write, r.stage, r.err)
+		}
+	}
 	if n := len(testPIDRecords(t, path)); n != 4 {
 		t.Fatalf("records %d", n)
 	}
