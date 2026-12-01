@@ -20,6 +20,7 @@ import (
 
 	"github.com/baaaaaaaka/codex-helper/internal/core/lease"
 	"github.com/baaaaaaaka/codex-helper/internal/helperpath"
+	"golang.org/x/sys/windows"
 )
 
 const windowsHandoffFixtureAnchor = "CXP_CI_WINDOWS_TEAMS_HANDOFF_ANCHOR"
@@ -129,8 +130,19 @@ func TestTeamsServiceWindowsNativePinsOldProcess(t *testing.T) {
 	})
 	owner := lease.Record{PID: child.Process.Pid, Wall: time.Now().UnixMilli()}
 	exited, release := openTeamsWindowsBridgeExitProbe(owner)
-	if exited == nil || exited() {
-		t.Fatal("could not pin a live Windows fixture process")
+	if exited == nil {
+		process, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(owner.PID))
+		if err != nil {
+			t.Fatalf("could not open fixture process %d: %v", owner.PID, err)
+		}
+		defer windows.CloseHandle(process)
+		var created, stopped, kernel, user windows.Filetime
+		err = windows.GetProcessTimes(process, &created, &stopped, &kernel, &user)
+		t.Fatalf("could not pin fixture process %d: wall=%d created=%d getProcessTimes=%v", owner.PID, owner.Wall, time.Unix(0, created.Nanoseconds()).UnixNano(), err)
+	}
+	if exited() {
+		release()
+		t.Fatal("fixture process exited before it could be pinned")
 	}
 	defer release()
 	if err := child.Process.Kill(); err != nil {
