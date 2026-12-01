@@ -12,11 +12,23 @@ import (
 	"github.com/baaaaaaaka/codex-helper/internal/core/store"
 )
 
-// TUIEndpoint is a private native transport capability, not a second RPC relay.
+type tuiReadinessKey struct{}
+
+func WithTUIReadiness(ctx context.Context) context.Context {
+	return context.WithValue(ctx, tuiReadinessKey{}, true)
+}
+
+func TUIReadinessRequested(ctx context.Context) bool {
+	return ctx.Value(tuiReadinessKey{}) == true
+}
+
+// TUIEndpoint is a private transport capability for one attachment.
 type TUIEndpoint struct {
-	ThreadID string `json:"threadId,omitempty"`
-	URL      string `json:"url"`
-	Token    string `json:"token"`
+	ThreadID string     `json:"threadId,omitempty"`
+	URL      string     `json:"url"`
+	Token    string     `json:"token"`
+	Brokered bool       `json:"brokered,omitempty"`
+	SetReady func(bool) `json:"-"`
 }
 type TUIAgent interface {
 	Attach(context.Context, int64, string, string, func(string) error) (TUIEndpoint, func(), <-chan struct{}, error)

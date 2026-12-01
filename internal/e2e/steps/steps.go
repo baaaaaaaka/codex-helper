@@ -27,7 +27,7 @@ const (
 // The helper's notices for a turn that a stopped helper left behind (the
 // exact sentences; the goldens pin the rest of the message).
 const (
-	InterruptedNotice = "Codex request interrupted because the Teams helper stopped, restarted, or lost its execution context before it could verify a final Codex result. Check recent messages and changed files first. If no final answer appears, resend the message or use helper retry last."
+	InterruptedNotice = "Codex request interrupted before the helper could confirm a final answer. Check recent messages and changed files first. If no final answer appears, resend the message or use helper retry last."
 	DidNotRunNotice   = "The previous request did not run: the helper stopped before Codex accepted it. Send helper retry last to run it, or resend it."
 )
 

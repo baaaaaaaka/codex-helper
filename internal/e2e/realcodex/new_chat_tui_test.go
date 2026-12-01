@@ -272,8 +272,53 @@ func testRealCodexNewChatTUI(t *testing.T, aaa bool) {
 	if strings.Join(actual, "|") != "native-window-0-first|native-window-0-first|native-window-1-first|native-window-0-second|native-resumed-third" {
 		t.Fatalf("hidden or repeated user input: %v", actual)
 	}
+	if !aaa {
+		testSharedApprovalReconnect(t, ctx, cxp, config, native, ids[dirs[0]], dirs[0], processEnv, resumed, resp)
+	}
 	for _, v := range fg.Violations() {
 		t.Errorf("Graph violation: %+v", v)
+	}
+}
+
+func testSharedApprovalReconnect(t *testing.T, ctx context.Context, cxp, config, native, thread, cwd string, env []string, first *nativePTY, resp *Responses) {
+	t.Helper()
+	open := func() *nativePTY {
+		w := startNativePTY(t, ctx, cxp, []string{"--config", config, "history", "open", thread, "--codex-path", native}, cwd, env)
+		waitNative(t, ctx, "shared approval window subscribed", func() bool { return strings.Contains(w.text(), "›") })
+		return w
+	}
+	second := open()
+	resp.ToolOnce("exec_command", map[string]any{"cmd": "printf manual-approval-reconnect", "sandbox_permissions": "require_escalated", "justification": "native approval reconnect contract"})
+	first.submit(t, ctx, "native-manual-reconnect")
+	pending := func(w *nativePTY) bool {
+		text := w.text()
+		return strings.Contains(text, "Would you like to run") && strings.Contains(text, "manual-approval-reconnect") &&
+			strings.Contains(text, "Press enter to confirm")
+	}
+	waitNative(t, ctx, "approval in both attached windows", func() bool { return pending(first) && pending(second) })
+	before := len(resp.Requests())
+	first.stop()
+	// CXP must neither react to the first detach by approving nor lose the
+	// pending native request when all terminal connections have dropped.
+	second.stop()
+	third := open()
+	waitNative(t, ctx, "replayed approval ready for keyboard input", func() bool {
+		text := third.text()
+		_, afterPanel, drawn := strings.Cut(text, "Press enter to confirm")
+		// Codex drains typeahead after drawing a replayed approval. A later
+		// blocked-title animation frame confirms that the first draw has returned.
+		return drawn && (strings.Contains(afterPanel, "\x1b]0;[ . ] Action Required") ||
+			strings.Contains(afterPanel, "\x1b]0;[ ! ] Action Required"))
+	})
+	if len(resp.Requests()) != before {
+		t.Fatal("closing a manual reviewer started a model continuation before approval")
+	}
+	third.send(t, "y")
+	waitNative(t, ctx, "response after manual approval", func() bool {
+		return strings.Contains(third.text(), "ANSWER(native-manual-reconnect)")
+	})
+	if len(resp.Requests()) != before+1 {
+		t.Fatal("the pending approval did not continue exactly once")
 	}
 }
 

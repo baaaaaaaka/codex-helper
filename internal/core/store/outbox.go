@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Enqueue appends messages to a conversation's outbox. It is idempotent on
@@ -80,6 +81,16 @@ func (t *Tx) NextSendableWithRecovery(now int64) ([]Outbox, error) {
 	return t.nextSendable(now, true)
 }
 
+// During an older delivery's retry backoff a queue reminder may use the
+// otherwise idle send slot. Ordinary replies keep their FIFO ordering.
+const deliveryWaitNoticeKey = `'turn:*:waiting:*:delivery:*'`
+const sendRetryBackoff = "send retry backoff"
+
+func deliveryWaitNotice(row Outbox) bool {
+	return row.Kind == OutNotice && strings.HasPrefix(row.DeliveryKey, "turn:") &&
+		strings.Contains(row.DeliveryKey, ":waiting:") && strings.Contains(row.DeliveryKey, ":delivery:")
+}
+
 const recoveryFairWaitMS = 2 * 60 * 1000
 
 func (t *Tx) nextSendable(now int64, recoveryTurn bool) ([]Outbox, error) {
@@ -89,8 +100,8 @@ func (t *Tx) nextSendable(now int64, recoveryTurn bool) ([]Outbox, error) {
 WHERE id IN (SELECT (SELECT p.id FROM outbox p WHERE p.conv_id = h.conv_id AND p.state IN ('queued','sending') AND p.hold_turn IS NULL
                      ORDER BY p.seq LIMIT 1)
              FROM (SELECT DISTINCT conv_id FROM outbox WHERE state IN ('queued','sending')) h)
-  AND state='queued' AND (next_attempt_at IS NULL OR next_attempt_at<=? OR (kind='mirror' AND progress_group GLOB 'recovery:*'))
-ORDER BY conv_id`, now))
+  AND state='queued' AND (next_attempt_at IS NULL OR next_attempt_at<=? OR (kind='mirror' AND progress_group GLOB 'recovery:*') OR note=?)
+ORDER BY conv_id`, now, sendRetryBackoff))
 	if err != nil {
 		return nil, err
 	}
@@ -102,9 +113,38 @@ ORDER BY conv_id`, now))
 				return nil, err
 			}
 		}
-		if row.State == OutQueued && row.NextAttemptAt <= now {
-			ready = append(ready, row)
+		if row.State != OutQueued {
+			continue
 		}
+		if row.Note == sendRetryBackoff {
+			// A reminder may still own the send slot when this retry becomes due.
+			var sending bool
+			err := t.row(`SELECT EXISTS(SELECT 1 FROM outbox WHERE conv_id=?
+AND state IN ('queued','sending','unknown') AND state='sending')`, row.ConvID).Scan(&sending)
+			if err != nil {
+				return nil, err
+			}
+			if sending {
+				continue
+			}
+		}
+		if row.NextAttemptAt > now {
+			if row.Note != sendRetryBackoff {
+				continue
+			}
+			var ok bool
+			row, ok, err = one(t.row(`SELECT `+outboxCols+` FROM outbox
+WHERE conv_id=? AND state='queued' AND kind='notice' AND hold_turn IS NULL
+  AND delivery_key GLOB `+deliveryWaitNoticeKey+`
+  AND (next_attempt_at IS NULL OR next_attempt_at<=?) ORDER BY seq LIMIT 1`, row.ConvID, now), scanOutbox)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+		}
+		ready = append(ready, row)
 	}
 	return ready, nil
 }
@@ -118,6 +158,15 @@ func (t *Tx) Outbox(id int64) (Outbox, bool, error) {
 func (t *Tx) PendingOutbox(convID int64) ([]Outbox, error) {
 	return collect(scanOutbox)(t.rows(`SELECT `+outboxCols+` FROM outbox
 WHERE conv_id = ? AND state IN ('queued','sending','unknown') ORDER BY seq`, convID))
+}
+
+// PendingQueueReminder reports an existing reminder that is still waiting to
+// send. Keep one pending reminder per queued request across delivery delays.
+func (t *Tx) PendingQueueReminder(convID, turnID int64) (bool, error) {
+	var pending bool
+	err := t.row(`SELECT EXISTS(SELECT 1 FROM outbox WHERE conv_id=? AND state IN ('queued','sending')
+AND delivery_key GLOB ?)`, convID, fmt.Sprintf("turn:%d:waiting:*", turnID)).Scan(&pending)
+	return pending, err
 }
 
 // ActiveOutbox lists work still awaiting a send outcome. Unknown rows remain
@@ -150,7 +199,7 @@ func (t *Tx) beginSend(id int64, recoveryTurn bool) (string, error) {
 		return "", fmt.Errorf("%w: outbox %d is %s", ErrState, id, o.State)
 	}
 	var ahead bool
-	if err := t.row(`SELECT EXISTS(SELECT 1 FROM outbox WHERE conv_id=? AND state IN ('queued','sending') AND hold_turn IS NULL AND seq<?)`, o.ConvID, o.Seq).Scan(&ahead); err != nil {
+	if err := t.row(`SELECT EXISTS(SELECT 1 FROM outbox WHERE conv_id=? AND state IN ('queued','sending') AND hold_turn IS NULL AND (seq<? OR state='sending'))`, o.ConvID, o.Seq).Scan(&ahead); err != nil {
 		return "", err
 	}
 	if ahead || o.Recovery() {
@@ -163,7 +212,15 @@ func (t *Tx) beginSend(id int64, recoveryTurn bool) (string, error) {
 			return "", err
 		}
 		if head != id {
-			return "", fmt.Errorf("%w: outbox %d is not the head of conversation %d", ErrState, id, o.ConvID)
+			canPass := false
+			if deliveryWaitNotice(o) {
+				if err := t.row(`SELECT state='queued' AND COALESCE(next_attempt_at,0)>? AND COALESCE(note,'')=? FROM outbox WHERE id=?`, t.now, sendRetryBackoff, head).Scan(&canPass); err != nil {
+					return "", err
+				}
+			}
+			if !canPass {
+				return "", fmt.Errorf("%w: outbox %d is not the head of conversation %d", ErrState, id, o.ConvID)
+			}
 		}
 	}
 	var b [12]byte
@@ -197,7 +254,16 @@ func (t *Tx) MarkUnknown(id int64, note string) error {
 func (t *Tx) Requeue(id int64, at int64) error {
 	return t.outMove(id, []string{OutSending, OutUnknown},
 		`state = CASE WHEN recovery_review=1 THEN 'dropped' ELSE 'queued' END,
-		next_attempt_at = ?, attempt_token = CASE WHEN recovery_review=1 THEN attempt_token END`, nullInt(at))
+		next_attempt_at = ?, attempt_token = CASE WHEN recovery_review=1 THEN attempt_token END,
+		note = CASE WHEN note=? THEN NULL ELSE note END`, nullInt(at), sendRetryBackoff)
+}
+
+// RequeueAfterSendFailure makes the local retry window available for a queue
+// reminder. Account and chat throttles, authentication and uncertain sends
+// use Requeue, which preserves their original delivery ordering.
+func (t *Tx) RequeueAfterSendFailure(id int64, at int64) error {
+	return t.outMove(id, []string{OutSending}, `state = CASE WHEN recovery_review=1 THEN 'dropped' ELSE 'queued' END,
+		next_attempt_at = ?, attempt_token = CASE WHEN recovery_review=1 THEN attempt_token END, note = ?`, nullInt(at), sendRetryBackoff)
 }
 
 // Drop gives up on a pending row.

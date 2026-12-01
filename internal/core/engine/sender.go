@@ -270,6 +270,19 @@ func (e *Engine) sendPass(ctx context.Context, sem chan struct{}) time.Duration 
 					continue
 				}
 			}
+			if strings.Contains(r.DeliveryKey, ":waiting:") {
+				valid, err := e.queueReminderSendable(tx, r)
+				if err != nil {
+					return err
+				}
+				if !valid {
+					if err := tx.Drop(r.ID, "queue reminder is no longer current"); err != nil {
+						return err
+					}
+					soon(e.t.Tick)
+					continue
+				}
+			}
 			// The send slot first: a write token taken while every slot
 			// is busy would be wasted (review L9).
 			select {
@@ -636,7 +649,7 @@ func (e *Engine) send(ctx context.Context, r store.Outbox, chat, token string, f
 		if n <= 3 || n%10 == 0 {
 			e.logf("send %s to conversation %d failed (%d): %v; retry in %s", r.DeliveryKey, r.ConvID, n, err, back)
 		}
-		e.requeue(ctx, r.ID, now.Add(back))
+		e.requeueWith(ctx, r.ID, now.Add(back), (*store.Tx).RequeueAfterSendFailure)
 	}
 }
 
@@ -650,7 +663,11 @@ func (e *Engine) retryAfter(th *channel.Throttled) time.Duration {
 }
 
 func (e *Engine) requeue(ctx context.Context, id int64, at time.Time) {
-	if err := e.persist(ctx, "requeue rejected send", func(tx *store.Tx) error { return tx.Requeue(id, ms(at)) }); err != nil {
+	e.requeueWith(ctx, id, at, (*store.Tx).Requeue)
+}
+
+func (e *Engine) requeueWith(ctx context.Context, id int64, at time.Time, move func(*store.Tx, int64, int64) error) {
+	if err := e.persist(ctx, "requeue rejected send", func(tx *store.Tx) error { return move(tx, id, ms(at)) }); err != nil {
 		e.logf("requeue %d: %v", id, err)
 		return
 	}

@@ -28,7 +28,7 @@ CGO_ENABLED=0 go build -o "$contract_scratch/cxp" ./cmd/codex-proxy
 for critical_test in TestRealCodexGoalDisabledStop TestRealCodexGoalReadDoesNotLoadExecution TestRealCodexGoalSwitchAndPause; do
  "$contract_scratch/agent" -test.list "^${critical_test}$" | grep -qx "$critical_test"
 done
-for critical_test in TestRealCodexSharedModelSwitch TestRealCodexSharedSwitchInputBoundary TestRealCodexGoalReadWithoutResume; do
+for critical_test in TestRealCodexSharedModelSwitch TestRealCodexSharedSwitchInputBoundary TestRealCodexSharedObserveSteer TestRealCodexGoalReadWithoutResume; do
  "$contract_scratch/client" -test.list "^${critical_test}$" | grep -qx "$critical_test"
 done
 for contract_suite in probe client agent; do
@@ -41,7 +41,7 @@ for contract_suite in probe client agent; do
   "/contracts/$contract_suite" -test.v -test.count=3 -test.timeout=180s \
   -test.run 'TestRealCodex(Shared|NativeQueue|Title|Goal)' | tee "$contract_scratch/$contract_suite.log"
 done
-for critical_test in TestRealCodexSharedModelSwitch TestRealCodexSharedSwitchInputBoundary TestRealCodexGoalReadWithoutResume; do
+for critical_test in TestRealCodexSharedModelSwitch TestRealCodexSharedSwitchInputBoundary TestRealCodexSharedObserveSteer TestRealCodexGoalReadWithoutResume; do
  if ! grep -Eq "^--- PASS: ${critical_test}( |$)" "$contract_scratch/client.log"; then
   echo "Native contract did not pass or was skipped: $critical_test" >&2
   exit 1

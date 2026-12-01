@@ -266,7 +266,7 @@ func TestMoveGuardNewCopyLeavesTurnsTheCopyLeftOpen(t *testing.T) {
 	r.start()
 	r.wait("notice and settled turn", func() bool {
 		return len(r.own(work, "Not run here")) == 1 &&
-			len(r.own(lone, "Codex request interrupted because the Teams helper stopped")) == 1
+			len(r.own(lone, "Codex request interrupted before the helper could confirm a final answer")) == 1
 	})
 	r.ch.PostUser(work, "next prompt")
 	r.wait("next answer", func() bool { return len(r.own(work, "ANSWER to next prompt")) == 1 })

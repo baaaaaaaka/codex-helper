@@ -88,7 +88,7 @@
    | <p>helper queue Sent while helper is down E2E-R429-whiledown-3</p>
 -- <msg:6> helper (html)
    | <!-- codex-helper-outbox:<marker> --><p><strong>🤖 ⏳ Codex status:</strong></p>
-   | <p>Codex request interrupted because the Teams helper stopped, restarted, or lost its execution context before it could verify a final Codex result.</p>
+   | <p>Codex request interrupted before the helper could confirm a final answer.</p>
    | <p>Check recent messages and changed files first. If no final answer appears, resend the message or use <code>helper retry last</code>.</p>
 -- <msg:7> helper (html)
    | <!-- codex-helper-outbox:<marker> --><p><strong>🔧 Helper:</strong></p>

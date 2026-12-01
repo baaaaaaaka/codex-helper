@@ -128,7 +128,7 @@ func TestQueuedAckAfterRestartDoesNotListTheInterruptedTurn(t *testing.T) {
 		t.Fatalf("queued ACK after restart:\n%s\nwant:\n%s", ack, want)
 	}
 	r.wait("interruption notice", func() bool {
-		return len(r.own(work, "Codex request interrupted because the Teams helper stopped")) == 1
+		return len(r.own(work, "Codex request interrupted before the helper could confirm a final answer")) == 1
 	})
 	r.wait("both answered", func() bool {
 		return len(r.own(work, "ANSWER to queued job")) == 1 && len(r.own(work, "ANSWER to sent while down")) == 1

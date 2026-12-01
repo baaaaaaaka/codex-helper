@@ -328,9 +328,9 @@ func runCodexTUIInvocationViaBrokerWithHooks(
 					return fmt.Errorf("local Teams helper has not published a compatible TUI endpoint: %w", statErr)
 				}
 				if len(tuiTail) == 0 {
-					shared, err = tuilease.AcquireNew(ctx, teamsTUIEndpointPath(view.Anchor, host), paths.CodexDir, cwd)
+					shared, err = tuilease.AcquireNew(ctx, teamsTUIEndpointPath(view.Anchor, host), paths.CodexDir, cwd, approvalModeForAAA(agentAutoApprove))
 				} else {
-					shared, err = tuilease.Acquire(ctx, teamsTUIEndpointPath(view.Anchor, host), paths.CodexDir, tuiTail[1])
+					shared, err = tuilease.Acquire(ctx, teamsTUIEndpointPath(view.Anchor, host), paths.CodexDir, tuiTail[1], approvalModeForAAA(agentAutoApprove))
 				}
 				if err != nil {
 					return fmt.Errorf("attach to Teams Codex: %w", err)
@@ -421,7 +421,7 @@ func runCodexTUIInvocationViaBrokerWithHooks(
 	}
 	launchShared := func() (launchErr error) {
 		endpointURL, endpointToken := shared.Endpoint.URL, shared.Endpoint.Token
-		if agentAutoApprove {
+		if agentAutoApprove && !shared.Endpoint.Brokered {
 			// Reuse the same approval broker as standalone launches, but attach
 			// its transport to the existing server instead of starting a writer.
 			broker, err := codexrunner.StartRemoteBroker(ctx, codexrunner.RemoteBrokerOptions{

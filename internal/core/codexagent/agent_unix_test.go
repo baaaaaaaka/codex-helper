@@ -3,6 +3,7 @@
 package codexagent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -42,6 +44,96 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	leakcheck.Main(m)
+}
+
+func TestSteerWithMissingActiveTurnNotification(t *testing.T) {
+	release := make(chan struct{})
+	brain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/begin":
+			_ = json.NewEncoder(w).Encode(fakecodex.Plan{Seq: 1})
+		case "/await":
+			select {
+			case <-release:
+				_ = json.NewEncoder(w).Encode(fakecodex.AwaitResult{Outcome: "answered", Answer: "done"})
+			case <-r.Context().Done():
+			}
+		default:
+			_, _ = w.Write([]byte("{}"))
+		}
+	}))
+	defer func() { brain.CloseClientConnections(); brain.Close() }()
+	exe, err := helperpath.RawExecutable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	var log bytes.Buffer
+	a := New(Config{
+		Server: codex.Config{Bin: exe, Env: []string{envFake + "=1", "CODEX_HOME=" + home, fakecodex.EnvBrainURL + "=" + brain.URL}, Dir: home, Log: io.Discard},
+		Log:    &log,
+	})
+	defer a.Close()
+	defer close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	lease, err := a.pool.AcquireCurrent(ctx, key(1), a.serverConfig(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	srv := lease.Server()
+	thread, err := srv.ThreadStart(ctx, codex.ThreadStartParams{Cwd: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	unsub := srv.Subscribe(thread.ID, func(n codex.Notification) {
+		if n.Method == "turn/started" {
+			started <- struct{}{}
+		}
+	})
+	defer unsub()
+	turn, err := srv.TurnStart(ctx, codex.TurnStartParams{
+		ThreadID: thread.ID, Input: []codex.Input{{Text: "first input"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Discard the notification-derived snapshot. The ID from turn/start
+	// remains valid until Codex settles the turn.
+	srv.ForgetTurn(thread.ID, turn)
+	if got := a.CurrentTurn(1, thread.ID); got != "" {
+		t.Fatalf("notification cache: %q, want empty", got)
+	}
+	const prompt = "additional direction"
+	req := engine.TurnRequest{ConvID: 1, ThreadID: thread.ID, TurnKey: "steer-1", Text: prompt}
+	if err := a.Steer(ctx, req, turn); err != nil {
+		t.Fatalf("steer with empty notification cache: %v", err)
+	}
+	req.TurnKey = "steer-stale"
+	if err := a.Steer(ctx, req, "wrong-turn"); !errors.Is(err, engine.ErrSteerExpired) {
+		t.Fatalf("stale turn ID: %v, want ErrSteerExpired", err)
+	}
+	if !strings.Contains(log.String(), "reason=codex-rejected-target") || strings.Contains(log.String(), prompt) {
+		t.Fatalf("steer diagnostics: %q", log.String())
+	}
+	view, err := srv.RecentTurns(ctx, thread.ID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view) != 1 || view[0].ID != turn || len(view[0].Items) != 2 {
+		t.Fatalf("expected one added input in the original turn, got %+v", view)
+	}
+	item := view[0].Items[1]
+	if item.ClientID != "steer-1" || len(item.Content) != 1 || item.Content[0].Text != prompt {
+		t.Fatalf("unexpected added input: %+v", item)
+	}
 }
 
 // Review M4: when turn/start fails with an error that is neither a

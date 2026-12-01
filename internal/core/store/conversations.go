@@ -79,6 +79,16 @@ func (t *Tx) MarkPauseNotified(convID int64) error {
 	return t.convUpdate(convID, `paused_notified = 1`, nil)
 }
 
+// UnpauseDiscardHeld resumes the queue and keeps the promise made to owners
+// of held prompts that those prompts require a new submission.
+func (t *Tx) UnpauseDiscardHeld(convID int64) (int, error) {
+	if err := t.convUpdate(convID, `paused_at = NULL, paused_reason = NULL, paused_notified = 0`, nil); err != nil {
+		return 0, err
+	}
+	n, err := affected(t.exec(`UPDATE inbound SET state='ignored' WHERE conv_id=? AND state='held'`, convID))
+	return int(n), err
+}
+
 // Unpause clears the breaker and releases held prompts in order, creating
 // one queued turn each. It returns the number of released prompts.
 func (t *Tx) Unpause(convID int64) (int, error) {

@@ -175,7 +175,10 @@ func startShared(ctx context.Context, cfg Config, cmd *exec.Cmd, tail *startTail
 func (s *Server) AnswerPendingRequests(thread string) {
 	s.mu.Lock()
 	var requests []wireMsg
-	for _, m := range s.serverRequests {
+	for id, m := range s.serverRequests {
+		if req, ok := s.approvals[id]; ok && req.phase >= approvalTerminal {
+			continue
+		}
 		var p struct {
 			ThreadID string `json:"threadId"`
 		}

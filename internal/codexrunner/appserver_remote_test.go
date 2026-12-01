@@ -228,3 +228,65 @@ func BenchmarkRemoteAppServerReadRecord(b *testing.B) {
 		})
 	}
 }
+
+func TestSharedRemoteBrokerRequiresNativeSubscription(t *testing.T) {
+	starter, connections := sharedRemoteFixture(t)
+	ready := make(chan bool, 4)
+	broker, err := StartRemoteBroker(t.Context(), RemoteBrokerOptions{
+		Starter: starter, SharedThread: "work", SharedReady: func(v bool) { ready <- v },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer broker.Close(context.Background())
+	backend := <-connections
+	defer backend.Close()
+	client, _, err := websocket.DefaultDialer.Dial(broker.URL(), http.Header{"Authorization": []string{"Bearer " + broker.AuthToken()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	_ = backend.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	exchange := func(id int, method, thread, result string) {
+		t.Helper()
+		req := fmt.Sprintf(`{"id":%d,"method":%q,"params":{"threadId":%q}}`, id, method, thread)
+		if err := client.WriteMessage(websocket.TextMessage, []byte(req)); err != nil {
+			t.Fatal(err)
+		}
+		if _, got, err := backend.ReadMessage(); err != nil || string(got) != req {
+			t.Fatalf("backend got %q, %v", got, err)
+		}
+		if err := backend.WriteMessage(websocket.TextMessage, []byte(result)); err != nil {
+			t.Fatal(err)
+		}
+		if _, got, err := client.ReadMessage(); err != nil || string(got) != result {
+			t.Fatalf("client got %d bytes, want %d: %v", len(got), len(result), err)
+		}
+	}
+	expect := func(want bool) {
+		t.Helper()
+		select {
+		case got := <-ready:
+			if got != want {
+				t.Fatalf("ready=%v, want %v", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no readiness notification, want %v", want)
+		}
+	}
+	exchange(1, "initialize", "", `{"id":1,"result":{}}`)
+	exchange(2, "thread/resume", "different", `{"id":2,"result":{}}`)
+	exchange(3, "thread/resume", "work", `{"id":3,"error":{"code":-32603,"message":"unavailable"}}`)
+	if len(ready) != 0 {
+		t.Fatal("published unconfirmed subscription")
+	}
+	exchange(4, "thread/resume", "work", `{"id":4,"result":{"large":"`+strings.Repeat("x", 256<<10)+`"}}`)
+	expect(true)
+	exchange(5, "thread/unsubscribe", "work", `{"id":5,"result":{}}`)
+	expect(false)
+	exchange(6, "thread/resume", "work", `{"id":6,"result":{}}`)
+	expect(true)
+	_ = client.Close()
+	expect(false)
+}

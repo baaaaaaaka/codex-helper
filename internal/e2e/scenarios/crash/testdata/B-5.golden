@@ -77,7 +77,7 @@
    | <p>Long task E2E-B5-lost-2</p>
 -- <msg:4> helper (html)
    | <!-- codex-helper-outbox:<marker> --><p><strong>🤖 ⏳ Codex status:</strong></p>
-   | <p>Codex request interrupted because the Teams helper stopped, restarted, or lost its execution context before it could verify a final Codex result.</p>
+   | <p>Codex request interrupted before the helper could confirm a final answer.</p>
    | <p>Check recent messages and changed files first. If no final answer appears, resend the message or use <code>helper retry last</code>.</p>
 -- <msg:5> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>
@@ -177,7 +177,7 @@
    | <p>Looking at the files now.</p>
 -- <msg:5> helper (html)
    | <!-- codex-helper-outbox:<marker> --><p><strong>🤖 ⏳ Codex status:</strong></p>
-   | <p>Codex request interrupted because the Teams helper stopped, restarted, or lost its execution context before it could verify a final Codex result.</p>
+   | <p>Codex request interrupted before the helper could confirm a final answer.</p>
    | <p>Check recent messages and changed files first. If no final answer appears, resend the message or use <code>helper retry last</code>.</p>
 -- <msg:6> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>

@@ -43,6 +43,7 @@ const (
 // Engine.mu and is a cache of the store plus scheduling data that is never
 // persisted.
 type convState struct {
+	steerCheck chan struct{} // wakes reconciliation of a submitted additional input
 	// Serializes only native goal mutations, never slow model/fork commands.
 	goalMu                               sync.Mutex
 	id                                   int64

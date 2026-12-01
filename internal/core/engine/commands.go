@@ -300,22 +300,34 @@ func (e *Engine) nextLabel(tx *store.Tx) (string, error) {
 // cmdUnpause lifts the breaker. Held prompts are not run: they are marked
 // ignored first so Unpause releases nothing.
 func (e *Engine) cmdUnpause(j cmdJob, cs *convState) {
+	e.mu.Lock()
+	check, steering := cs.steerCheck, cs.steering
+	e.mu.Unlock()
+	if check == nil && !steering {
+		if err := e.st.Read(func(tx *store.Tx) error {
+			rows, err := tx.OpenTurnsOf(cs.id)
+			for _, tr := range rows {
+				steering = steering || tr.State == store.TurnStarting && tr.Steering
+			}
+			return err
+		}); err != nil {
+			e.logf("read steer recovery in %d: %v", cs.id, err)
+			e.reply(j, "The helper could not check the request state. Try this command again shortly.", nil)
+			return
+		}
+	}
+	if check != nil || steering {
+		if check != nil {
+			wake(check)
+		}
+		e.reply(j, "The helper is checking whether Codex received the additional input. Queued requests will continue when the check finishes.", nil)
+		return
+	}
 	held := 0
 	e.reply(j, "Resumed: new requests in this chat run again. Requests sent while paused were not run; resend them if needed.", func(tx *store.Tx) error {
-		held = 0
-		open, err := tx.OpenInbound(cs.id)
+		var err error
+		held, err = tx.UnpauseDiscardHeld(cs.id)
 		if err != nil {
-			return err
-		}
-		for _, in := range open {
-			if in.State == store.InHeld {
-				if err := tx.SetInbound(in.ID, store.InIgnored, 0); err != nil {
-					return err
-				}
-				held++
-			}
-		}
-		if _, err := tx.Unpause(cs.id); err != nil {
 			return err
 		}
 		_, err = e.refresh(tx, cs.id)

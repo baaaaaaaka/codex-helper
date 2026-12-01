@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -193,23 +194,55 @@ func (e *Engine) remindQueued() {
 		}
 		e.mu.Lock()
 		posted := e.reminded[tr.ID]
-		running, paused := cs.running != nil, cs.paused
 		e.mu.Unlock()
-		// Not blocked by a turn: it starts once earlier replies are
-		// delivered, and a reminder would only delay it. A paused chat
-		// is reminded once (no spam, R-22).
-		if posted >= n || (!running && !paused) || (paused && posted >= 1) {
+		if posted >= n {
 			continue
 		}
+		var eligible bool
+		check := func(tx *store.Tx) (string, error) {
+			reason, err := e.queueWait(tx, tr)
+			if err != nil || reason == "" || (reason == "paused" && posted >= 1) {
+				return "", err
+			}
+			pending, err := tx.PendingQueueReminder(tr.ConvID, tr.ID)
+			if err != nil || pending {
+				return "", err
+			}
+			return reason, nil
+		}
+		if err := e.st.Read(func(tx *store.Tx) error {
+			reason, err := check(tx)
+			eligible = reason != ""
+			return err
+		}); err != nil {
+			e.logf("check queue reminder in %d: %v", tr.ConvID, err)
+			continue
+		}
+		if !eligible {
+			continue
+		}
+		var enqueued bool
 		err := e.update(func(tx *store.Tx) error {
+			reason, err := check(tx)
+			if err != nil || reason == "" {
+				return err
+			}
 			in, _, err := tx.Inbound(tr.InboundID)
 			if err != nil {
 				return err
 			}
-			return e.enqueueNotice(tx, tr.ConvID, fmt.Sprintf("turn:%d:waiting:%d", tr.ID, n), textStillQueued(in.Body, waited, paused))
+			key := fmt.Sprintf("turn:%d:waiting:%d:%s", tr.ID, n, reason)
+			if err := e.enqueueNotice(tx, tr.ConvID, key, textStillQueued(in.Body, waited, reason)); err != nil {
+				return err
+			}
+			enqueued = true
+			return nil
 		})
 		if err != nil {
 			e.logf("queue reminder in %d: %v", tr.ConvID, err)
+			continue
+		}
+		if !enqueued {
 			continue
 		}
 		e.mu.Lock()
@@ -224,6 +257,68 @@ func (e *Engine) remindQueued() {
 		}
 	}
 	e.mu.Unlock()
+}
+
+// queueWait determines the current blocker using the same snapshot as the
+// enqueue or send. Approval state is observed from native request events.
+func (e *Engine) queueWait(tx *store.Tx, tr store.Turn) (string, error) {
+	current, ok, err := tx.Turn(tr.ID)
+	if err != nil || !ok || current.State != store.TurnQueued {
+		return "", err
+	}
+	e.mu.Lock()
+	cs := e.convs[tr.ConvID]
+	if cs == nil {
+		e.mu.Unlock()
+		return "", nil
+	}
+	running, paused, checking := cs.running != nil, cs.paused, cs.steerCheck != nil
+	thread, turn := cs.threadID, ""
+	if running {
+		turn = cs.running.codexTurnID
+	}
+	e.mu.Unlock()
+	if checking {
+		return "steer", nil
+	}
+	if a, ok := e.ag.(interface {
+		ApprovalWait(int64, string, string) (bool, bool)
+	}); ok && thread != "" {
+		waiting, unconfirmed := a.ApprovalWait(tr.ConvID, thread, turn)
+		if unconfirmed {
+			return "approval-unconfirmed", nil
+		}
+		if waiting {
+			return "approval", nil
+		}
+	}
+	if paused {
+		return "paused", nil
+	}
+	if running {
+		return "running", nil
+	}
+	_, state, err := tx.QueueHead(tr.ConvID)
+	if state == store.QueueWaitingDelivery {
+		return "delivery", err
+	}
+	return "", err
+}
+
+func (e *Engine) queueReminderSendable(tx *store.Tx, row store.Outbox) (valid bool, err error) {
+	parts := strings.Split(row.DeliveryKey, ":")
+	if len(parts) < 5 || parts[0] != "turn" || parts[2] != "waiting" {
+		return true, nil
+	}
+	if len(parts) == 5 {
+		return false, nil // a legacy reminder carries no blocker to verify
+	}
+	id, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return false, nil
+	}
+	reason, err := e.queueWait(tx, store.Turn{ID: id, ConvID: row.ConvID})
+	return reason != "" && parts[4] == reason, err
 }
 
 // Texts of R-19 (v0.1.20 codexIdleStatusMessage + codexIdleStatusCancelHint
@@ -319,9 +414,18 @@ func textStartingBatch(quoted []string) string {
 	return b.String()
 }
 
-func textStillQueued(prompt string, waited time.Duration, paused bool) string {
+func textStillQueued(prompt string, waited time.Duration, wait string) string {
 	reason := "An earlier request in this chat is still running."
-	if paused {
+	switch wait {
+	case "approval":
+		reason = "Codex is waiting for approval in its terminal."
+	case "approval-unconfirmed":
+		reason = "The helper could not confirm delivery of an approval response to Codex."
+	case "steer":
+		reason = "The helper is checking whether Codex received earlier additional input."
+	case "delivery":
+		reason = "The helper is still delivering messages from an earlier request to this chat."
+	case "paused":
 		reason = "This chat is paused; `helper unpause` resumes it."
 	}
 	return "⏳ Still waiting (queued for " + minutes(waited) + "): " + quotePrompt(prompt) + "\n\n" + reason +

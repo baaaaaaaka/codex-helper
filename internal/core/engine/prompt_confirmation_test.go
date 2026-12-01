@@ -131,7 +131,7 @@ func TestPromptConfirmationDurableFallback(t *testing.T) {
 
 func TestPromptConfirmationScope(t *testing.T) {
 	r := newRig(t)
-	for _, text := range []string{textAccepted, "Received. Adding this input to Codex", textQueuedAck("running", true, 1), textDuplicate, textHeld, textDeferredRestart, textDeferredUpgrade, textControlAck(12)} {
+	for _, text := range []string{textAccepted, textTryingToSteer, textQueuedAck("running", true, 1), textDuplicate, textHeld, textDeferredRestart, textDeferredUpgrade, textControlAck(12)} {
 		for _, sender := range []string{store.SenderOwner, store.SenderOther} {
 			c := &classified{in: store.InboundMsg{Sender: sender, Kind: store.InPrompt, ExtMsgID: "user-message"}}
 			msgs, err := r.e.promptConfirmation(c, store.OutAck, "ack:test", text, "")

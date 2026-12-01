@@ -243,14 +243,22 @@ type Transcriber interface {
 // ErrTranscribeLater: the transcriber cannot run yet; try again later.
 var ErrTranscribeLater = errors.New("engine: transcription not ready yet")
 
-// SteeringAgent can append input to an exact running turn. A definite
-// finished-target rejection is ErrSteerExpired; other errors are never replayed.
+// SteeringAgent can append input to an exact running turn. ErrSteerExpired
+// means the target was unavailable and no input was submitted. Other errors
+// are never replayed.
 type SteeringAgent interface {
 	Steer(context.Context, TurnRequest, string) error
 	CurrentTurn(int64, string) string
 }
 
-var ErrSteerExpired = errors.New("Codex turn finished before steering")
+var ErrSteerExpired = errors.New("steering target unavailable")
+
+// SteerObserver reads the original submission without resuming or changing
+// the native thread. A missing message is conclusive for scheduling only
+// once the target turn is known to be terminal.
+type SteerObserver interface {
+	ObserveSteer(ctx context.Context, conv int64, thread, client, target string) (deliveredTurn string, terminal bool, err error)
+}
 
 // ErrBackendUncertain preserves shared native work after a transport failure.
 var ErrBackendUncertain = errors.New("shared Codex connection lost; input outcome is unknown")

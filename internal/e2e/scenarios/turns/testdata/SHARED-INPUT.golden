@@ -87,7 +87,7 @@
    | <p>Change direction E2E-SHAREDINPUT-extra-3</p>
    | <hr/>
    | <p><strong>🔧 Helper:</strong></p>
-   | <p>Received. Adding this input to Codex; use <code>helper queue &lt;prompt&gt;</code> to wait for the next task.</p>
+   | <p>Received. Trying to add this input to the current Codex request. Use <code>helper queue &lt;prompt&gt;</code> to run it as a separate task.</p>
    | <p>Received at <a href="https://teams.microsoft.com/l/message/<chat:2>/<msg:5>?context=%7B%22contextType%22%3A%22chat%22%7D"><event-time></a></p>
    edited 1 time(s); earlier versions:
    [version 1]

@@ -240,3 +240,57 @@ func TestRealCodexSharedClientCloseDoesNotWaitForEOF(t *testing.T) {
 		t.Fatal("shared server did not exit")
 	}
 }
+
+func TestRealCodexSharedObserveSteer(t *testing.T) {
+	srv, responses, thread := realShared(t)
+	var first struct{ Turn Turn }
+	realCall(t, srv, "turn/start", map[string]any{
+		"threadId": thread, "input": inputs([]Input{{Text: "initial probe:hold:steer-evidence"}}),
+		"clientUserMessageId": "initial-evidence",
+	}, &first)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	select {
+	case <-responses.Started("steer-evidence"):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	turn := first.Turn.ID
+	check := func(client string, wantDelivered, wantTerminal bool) {
+		t.Helper()
+		delivered, terminal, err := srv.ObserveSteer(ctx, thread, client, turn)
+		if err != nil || (delivered != "") != wantDelivered || terminal != wantTerminal ||
+			(wantDelivered && delivered != turn) {
+			t.Fatalf("observe %q: delivered=%q terminal=%v error=%v", client, delivered, terminal, err)
+		}
+	}
+	check("never-sent", false, false)
+	done := make(chan struct{}, 1)
+	unsubscribe := srv.Subscribe(thread, func(n Notification) {
+		if n.Method == "turn/completed" && strings.Contains(string(n.Params), turn) {
+			done <- struct{}{}
+		}
+	})
+	defer unsubscribe()
+	realCall(t, srv, "turn/steer", map[string]any{
+		"threadId": thread, "expectedTurnId": turn, "input": inputs([]Input{{Text: "recovered steer input"}}),
+		"clientUserMessageId": "cxp-steer-native-evidence",
+	}, nil)
+	responses.Release("steer-evidence")
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	check("cxp-steer-native-evidence", true, false)
+	check("never-sent", false, true)
+	seen := 0
+	for _, r := range responses.Requests() {
+		if strings.Contains(r.UserText, "recovered steer input") {
+			seen++
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("steer appeared %d times in model requests", seen)
+	}
+}

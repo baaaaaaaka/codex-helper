@@ -1153,7 +1153,7 @@ func (e *Engine) ackPrompt(tx *store.Tx, conv int64, a store.Admitted, c *classi
 		text = textQueuedAck(running, isRunning, before)
 		if !c.in.Queue && isRunning {
 			if _, ok := e.ag.(SteeringAgent); ok {
-				text = "Received. Adding this input to Codex; use `helper queue <prompt>` to wait for the next task."
+				text = textTryingToSteer
 			}
 		}
 	} else if c.in.Sender == store.SenderOther {

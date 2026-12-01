@@ -616,7 +616,7 @@ func TestRestartReconcilesInterruptedTurnWithOneNotice(t *testing.T) {
 	r.ag.mu.Unlock()
 	r.start()
 	r.wait("interruption notice", func() bool {
-		return len(r.own(work, "Codex request interrupted because the Teams helper stopped")) == 1
+		return len(r.own(work, "Codex request interrupted before the helper could confirm a final answer")) == 1
 	})
 	r.ch.PostUser(work, "after restart")
 	r.wait("next answer", func() bool { return len(r.own(work, "ANSWER to after restart")) == 1 })
@@ -1165,12 +1165,12 @@ func TestSilentTurnHintsAndIsNeverStopped(t *testing.T) {
 	r.ch.PostUser(work, "after the silence")
 	r.wait("next request answered", func() bool { return len(r.own(work, "ANSWER to after the silence")) == 1 })
 	for sub, want := range map[string]int{
-		"Still working. No new Codex update yet":                     1,
-		"It may be stuck":                                            1,
-		"I will not retry automatically":                             1,
-		"This is taking longer than usual":                           0,
-		"send `helper cancel running`":                               1,
-		"Codex request interrupted because the Teams helper stopped": 0,
+		"Still working. No new Codex update yet": 1,
+		"It may be stuck":                        1,
+		"I will not retry automatically":         1,
+		"This is taking longer than usual":       0,
+		"send `helper cancel running`":           1,
+		"Codex request interrupted before the helper could confirm a final answer": 0,
 	} {
 		if got := len(r.own(work, sub)); got != want {
 			t.Errorf("%d notices with %q, want %d", got, sub, want)

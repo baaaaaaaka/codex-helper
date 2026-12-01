@@ -109,11 +109,11 @@ const (
 	textAccepted = "⏳ Codex is working. Request accepted."
 	textFinished = "✅ Codex finished responding."
 	// textCompacted is v0.1.20's status post for a context compaction.
-	textCompacted = transcript.CompactText
-	// textInterrupted is v0.1.20's interrupted-turn notice (B:11189),
-	// pointing to `helper retry last` (F-TRN-4/F-TRN-5).
-	textInterrupted = "Codex request interrupted because the Teams helper stopped, restarted, or lost its execution context before it could verify a final Codex result.\n\nCheck recent messages and changed files first. If no final answer appears, resend the message or use `helper retry last`."
-	textNotStarted  = "The previous request did not run: the helper stopped before Codex accepted it. Send `helper retry last` to run it, or resend it."
+	textCompacted     = transcript.CompactText
+	textTryingToSteer = "Received. Trying to add this input to the current Codex request. Use `helper queue <prompt>` to run it as a separate task."
+	textSteerQueued   = "Input could not be added to the current Codex request. It is queued for a later turn."
+	textInterrupted   = "Codex request interrupted before the helper could confirm a final answer.\n\nCheck recent messages and changed files first. If no final answer appears, resend the message or use `helper retry last`."
+	textNotStarted    = "The previous request did not run: the helper stopped before Codex accepted it. Send `helper retry last` to run it, or resend it."
 	// textRestarted is v0.1.20's post-restart confirmation (F-CTL-11).
 	textRestarted   = "✅ Helper restart completed\n\nThe Teams helper is back online. Send `st` to check status."
 	textHeld        = "Request held: this chat is paused, so new requests do not run. It will not run later by itself; resend it once the chat is resumed."

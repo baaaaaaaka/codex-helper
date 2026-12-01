@@ -280,7 +280,7 @@ func TestSwitchValidationBlocksLaterSteerAndInvalidReleasesIt(t *testing.T) {
 	r.wait("old execution", func() bool { return len(a.runLog()) == 1 })
 	r.ch.PostUser(work, "model use missing high")
 	r.ch.PostUser(work, "later correction")
-	r.wait("correction admitted", func() bool { return len(r.own(work, "Received. Adding this input")) > 0 })
+	r.wait("correction admitted", func() bool { return len(r.own(work, textTryingToSteer)) > 0 })
 	if a.steerCount() != 0 {
 		t.Fatal("input crossed setting validation barrier")
 	}
@@ -714,7 +714,7 @@ func TestSwitchCancelDuringValidationDoesNotRunSupplements(t *testing.T) {
 	r.wait("original execution", func() bool { return len(a.runLog()) == 1 })
 	r.ch.PostUser(work, "model use model-b high")
 	r.ch.PostUser(work, "correction for active task")
-	r.wait("correction admitted", func() bool { return len(r.own(work, "Received. Adding this input")) > 0 })
+	r.wait("correction admitted", func() bool { return len(r.own(work, textTryingToSteer)) > 0 })
 	r.ch.PostUser(work, "helper cancel running")
 	r.wait("cancelled while catalog blocked", func() bool { return len(r.own(work, "Codex request canceled")) > 0 })
 	close(gate)

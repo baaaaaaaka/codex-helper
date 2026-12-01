@@ -3,6 +3,7 @@ package codex
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"sync/atomic"
 	"testing"
@@ -82,6 +83,15 @@ func TestSharedApprovalTransfersWhenTUICloses(t *testing.T) {
 					t.Fatalf("reply=%+v %v", reply, err)
 				}
 			}
+			if want == 1 {
+				s.mu.Lock()
+				phase := s.approvals["19"].phase
+				s.mu.Unlock()
+				if phase != approvalWritten {
+					t.Fatalf("transport write was not retained: phase=%v", phase)
+				}
+				s.handleLine([]byte(`{"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":19}}`))
+			}
 			s.mu.Lock()
 			retained := len(s.serverRequests)
 			s.mu.Unlock()
@@ -89,5 +99,57 @@ func TestSharedApprovalTransfersWhenTUICloses(t *testing.T) {
 				t.Fatalf("retained %d resolved requests", retained)
 			}
 		})
+	}
+}
+
+func TestSharedApprovalKeepsTerminalPolicyAcrossDetach(t *testing.T) {
+	var ready atomic.Bool
+	ready.Store(true)
+	replies := make(replySink, 2)
+	s := &Server{in: replies, cfg: Config{Log: io.Discard, ApprovalOwner: func(string) (bool, bool) {
+		return false, ready.Load()
+	}}}
+	line := []byte(`{"id":19,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn"}}`)
+	s.handleLine(line)
+	ready.Store(false)
+	s.wg.Wait()
+	s.AnswerPendingRequests("thread")
+	s.handleLine(line) // native replay of the same unanswered request
+	s.wg.Wait()
+	if waiting, failed := s.ApprovalWait("thread", "turn"); !waiting || failed || len(replies) != 0 {
+		t.Fatalf("after detach: waiting=%v failed=%v replies=%d", waiting, failed, len(replies))
+	}
+	s.handleLine([]byte(`{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"other","status":"completed"}}}`))
+	if waiting, _ := s.ApprovalWait("thread", "turn"); !waiting {
+		t.Fatal("an unrelated terminal event cleared the approval")
+	}
+	s.handleLine([]byte(`{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"interrupted"}}}`))
+	if waiting, _ := s.ApprovalWait("thread", "turn"); waiting || len(s.serverRequests) != 0 {
+		t.Fatal("terminal request remained pending")
+	}
+}
+
+type failedApprovalWriter struct{ writes int }
+
+func (w *failedApprovalWriter) Write([]byte) (int, error) {
+	w.writes++
+	return 0, errors.New("injected approval write failure")
+}
+func (*failedApprovalWriter) Close() error { return nil }
+
+func TestSharedApprovalRetainsUnconfirmedWrite(t *testing.T) {
+	var log bytes.Buffer
+	w := &failedApprovalWriter{}
+	s := &Server{in: w, cfg: Config{Log: &log}}
+	s.handleLine([]byte(`{"id":19,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn"}}`))
+	s.wg.Wait()
+	s.AnswerPendingRequests("thread")
+	if waiting, failed := s.ApprovalWait("thread", "turn"); waiting || !failed || w.writes != 1 ||
+		!bytes.Contains(log.Bytes(), []byte("reply write failed")) {
+		t.Fatalf("waiting=%v failed=%v writes=%d log=%q", waiting, failed, w.writes, log.String())
+	}
+	s.handleLine([]byte(`{"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":19}}`))
+	if waiting, failed := s.ApprovalWait("thread", "turn"); waiting || failed || len(s.serverRequests) != 0 {
+		t.Fatal("native resolution did not clear the retained request")
 	}
 }

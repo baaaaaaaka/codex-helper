@@ -76,57 +76,74 @@ WHERE conv_id = ? AND state IN ('queued','starting','running') ORDER BY id`, con
 // and start notices) do not hold it back: under paced writes they would
 // otherwise stall the queue for the time the ACK backlog takes to drain.
 func (t *Tx) NextRunnable(convID int64) (Turn, bool, error) {
+	head, state, err := t.QueueHead(convID)
+	if state != QueueRunnable {
+		return Turn{}, false, err
+	}
+	return head, true, err
+}
+
+type QueueHeadState uint8
+
+const (
+	QueueWaiting QueueHeadState = iota
+	QueueRunnable
+	QueueWaitingDelivery
+)
+
+// QueueHead shares the dispatcher's ordering rules with queue notices.
+func (t *Tx) QueueHead(convID int64) (Turn, QueueHeadState, error) {
 	c, ok, err := t.Conversation(convID)
 	if err != nil || !ok || c.State != ConvActive || c.PausedAt != 0 {
-		return Turn{}, false, err
+		return Turn{}, QueueWaiting, err
 	}
 	open, err := t.OpenTurnsOf(convID)
 	if err != nil || len(open) == 0 {
-		return Turn{}, false, err
+		return Turn{}, QueueWaiting, err
 	}
 	// A continuation precedes explicitly queued new tasks. Claimed ordinary
 	// inputs are delivered by that execution, never as separate requests.
 	sw, switching, err := t.ModelSwitch(convID)
 	if err != nil {
-		return Turn{}, false, err
+		return Turn{}, QueueWaiting, err
 	}
 	candidates, err := collect(scanTurn)(t.rows(`SELECT `+turnCols+` FROM turns WHERE conv_id=? AND state IN ('queued','starting','running') AND NOT EXISTS(SELECT 1 FROM continuation_inputs WHERE input_turn=turns.id) ORDER BY id`, convID))
 	if err != nil {
-		return Turn{}, false, err
+		return Turn{}, QueueWaiting, err
 	}
 	if len(candidates) == 0 {
-		return Turn{}, false, nil
+		return Turn{}, QueueWaiting, nil
 	}
 	head := candidates[0]
 	if switching && sw.Continuation != 0 {
 		head, _, err = t.Turn(sw.Continuation)
 		if err != nil {
-			return Turn{}, false, err
+			return Turn{}, QueueWaiting, err
 		}
 	}
 	for _, tr := range open {
 		if tr.State != TurnQueued {
-			return Turn{}, false, nil
+			return Turn{}, QueueWaiting, nil
 		}
 	}
 	var blocked int
 	if err := t.row(`SELECT EXISTS(SELECT 1 FROM outbox WHERE conv_id = ? AND state IN ('queued','sending')
 AND kind <> 'ack' AND NOT (delivery_key LIKE 'turn:%' AND CAST(substr(delivery_key, 6) AS INTEGER) >= ?))`, convID, head.ID).Scan(&blocked); err != nil {
-		return Turn{}, false, err
+		return Turn{}, QueueWaiting, err
 	}
 	if blocked != 0 {
-		return Turn{}, false, nil
+		return head, QueueWaitingDelivery, nil
 	}
 	if head.InboundID != 0 {
 		var pending int
 		if err := t.row(`SELECT EXISTS(SELECT 1 FROM inbound_files WHERE inbound_id = ? AND state = 'pending')`, head.InboundID).Scan(&pending); err != nil {
-			return Turn{}, false, err
+			return Turn{}, QueueWaiting, err
 		}
 		if pending != 0 {
-			return Turn{}, false, nil
+			return Turn{}, QueueWaiting, nil
 		}
 	}
-	return head, true, nil
+	return head, QueueRunnable, nil
 }
 
 func (t *Tx) turnMove(id int64, from []string, set string, args ...any) error {
@@ -264,15 +281,16 @@ func (t *Tx) NextSteer(convID, activeTurnID int64) (Turn, bool, error) {
 
 // MarkSteering distinguishes input delivery from an execution that owns output.
 // Its key lets the mirror identify input-only submissions, including goal turns.
-func (t *Tx) MarkSteering(id int64, thread string) error {
+func (t *Tx) MarkSteering(id int64, thread, target string) error {
 	if err := t.MarkStarting(id, thread); err != nil {
 		return err
 	}
-	_, err := t.exec(`UPDATE turns SET steering=1,turn_key='cxp-steer-'||turn_key WHERE id=?`, id)
+	_, err := t.exec(`UPDATE turns SET steering=1,turn_key='cxp-steer-'||turn_key,codex_turn_id=? WHERE id=?`, nullStr(target), id)
 	return err
 }
 
-// Unsteer is safe only after a definite native rejection (no submission).
-func (t *Tx) Unsteer(id int64) error {
-	return t.turnMove(id, []string{TurnStarting}, `state='queued', steering=0, started_at=NULL, turn_key=substr(turn_key,11)`)
+// Unsteer restores an input that definitely did not reach Codex. With
+// queueOnly set, it can run as a separate turn without another steer attempt.
+func (t *Tx) Unsteer(id int64, queueOnly bool) error {
+	return t.turnMove(id, []string{TurnStarting}, `state='queued', steering=0, started_at=NULL, codex_turn_id=NULL, turn_key=substr(turn_key,11), queued_only=?`, queueOnly)
 }

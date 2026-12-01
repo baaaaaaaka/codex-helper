@@ -348,6 +348,8 @@ func (s *Server) RunTurn(ctx context.Context, p TurnStartParams, poll time.Durat
 			return finish(t)
 		case <-tick.C:
 			if t, ok := s.turnByID(ctx, p.ThreadID, id); ok && t.Status != StatusInProgress && t.Status != "" {
+				// The terminal state is known even if turn/completed was lost.
+				s.ForgetTurn(p.ThreadID, id)
 				return finish(t)
 			}
 		case <-s.fault:

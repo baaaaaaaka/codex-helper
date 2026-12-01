@@ -32,7 +32,7 @@ func (t *Tx) PendingCommands(conv int64) ([]Inbound, error) {
 }
 
 func (t *Tx) SteeredInputs(conv int64, native string) ([]Turn, error) {
-	return collect(scanTurn)(t.rows(`SELECT `+turnCols+` FROM turns WHERE conv_id=? AND codex_turn_id=? AND steering=1 ORDER BY id`, conv, native))
+	return collect(scanTurn)(t.rows(`SELECT `+turnCols+` FROM turns WHERE conv_id=? AND codex_turn_id=? AND steering=1 AND state='completed' ORDER BY id`, conv, native))
 }
 
 // NewContinuation reserves exactly one execution, preserving the logical

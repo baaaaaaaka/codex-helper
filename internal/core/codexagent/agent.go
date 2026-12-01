@@ -39,7 +39,8 @@ type Agent struct {
 	prepared         bool
 	stopped          map[int64]bool
 	mu               sync.Mutex
-	tuiThreads       map[string]int
+	tuiThreads       map[string]int // legacy leases
+	readyThreads     map[string]int // confirmed native subscriptions
 	attached         map[int64]int
 	running          map[int64]*runningTurn
 	questionHandler  func(engine.QuestionEvent) error
@@ -71,26 +72,31 @@ func New(cfg Config) *Agent {
 		cfg.Server.Log = cfg.Log
 	}
 	a := &Agent{
-		cfg:        cfg,
-		pool:       codex.NewPool(codex.PoolConfig{Idle: cfg.Idle, PIDFile: cfg.PIDFile, Log: cfg.Log}),
-		running:    map[int64]*runningTurn{},
-		stopped:    map[int64]bool{},
-		attached:   map[int64]int{},
-		tuiThreads: map[string]int{},
+		cfg:          cfg,
+		pool:         codex.NewPool(codex.PoolConfig{Idle: cfg.Idle, PIDFile: cfg.PIDFile, Log: cfg.Log}),
+		running:      map[int64]*runningTurn{},
+		stopped:      map[int64]bool{},
+		attached:     map[int64]int{},
+		tuiThreads:   map[string]int{},
+		readyThreads: map[string]int{},
 	}
 	a.questionEpoch = fmt.Sprintf("%d-%p", time.Now().UnixNano(), a)
 	a.questionRequests = map[string]questionRequest{}
 	a.cfg.Server.QuestionRequest = a.onQuestion
 	a.cfg.Server.Observe = a.observeQuestion
 	if cfg.Server.SharedDir != "" {
+		a.cfg.Server.ApprovalOwner = func(thread string) (legacy, ready bool) {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.tuiThreads[thread] > 0, a.readyThreads[thread] > 0
+		}
 		a.cfg.Server.IgnoreServerRequest = func(raw json.RawMessage) bool {
 			var p struct {
 				ThreadID string `json:"threadId"`
 			}
 			_ = json.Unmarshal(raw, &p)
-			a.mu.Lock()
-			defer a.mu.Unlock()
-			return a.tuiThreads[p.ThreadID] > 0
+			legacy, ready := a.cfg.Server.ApprovalOwner(p.ThreadID)
+			return legacy || ready
 		}
 	}
 	return a
@@ -341,6 +347,19 @@ func (a *Agent) Lookup(ctx context.Context, convID int64, threadID, turnKey stri
 		return engine.TurnOutcome{}, ok, err
 	}
 	return outcome(t.ID, t.Status, t.Final(), t.Error, nil), true, nil
+}
+
+func (a *Agent) ObserveSteer(ctx context.Context, convID int64, thread, client, target string) (string, bool, error) {
+	k := key(convID)
+	if srv := a.pool.Peek(k); srv == nil || srv.Disconnected() {
+		k = auxKey
+	}
+	lease, err := a.pool.Acquire(ctx, k, a.serverConfig(""))
+	if err != nil {
+		return "", false, err
+	}
+	defer lease.Release()
+	return lease.Server().ObserveSteer(ctx, thread, client, target)
 }
 
 // Interrupt asks Codex to stop the running turn of convID. A turn still
@@ -653,7 +672,14 @@ func (a *Agent) interruptNativeTurn(ctx context.Context, convID int64, srv *code
 // Steer appends input without creating another execution observer.
 func (a *Agent) Steer(ctx context.Context, req engine.TurnRequest, expected string) error {
 	srv := a.pool.Peek(key(req.ConvID))
-	if srv == nil || srv.Info(req.ThreadID).Turn != expected {
+	if srv == nil {
+		fmt.Fprintf(a.cfg.Log, "codexagent: steer deferred conv=%d thread=%q client=%q target=%q reason=server-unavailable\n", req.ConvID, req.ThreadID, req.TurnKey, expected)
+		return engine.ErrSteerExpired
+	}
+	// An empty notification cache does not disprove the ID returned by turn/start.
+	// Codex checks expectedTurnId before accepting the input.
+	if current := srv.Info(req.ThreadID).Turn; current != "" && current != expected {
+		fmt.Fprintf(a.cfg.Log, "codexagent: steer deferred conv=%d thread=%q client=%q target=%q cached=%q reason=cached-target-changed\n", req.ConvID, req.ThreadID, req.TurnKey, expected, current)
 		return engine.ErrSteerExpired
 	}
 	input := []codex.Input{}
@@ -669,6 +695,7 @@ func (a *Agent) Steer(ctx context.Context, req engine.TurnRequest, expected stri
 		low := strings.ToLower(re.Message)
 		if strings.Contains(low, "no active turn") || strings.Contains(low, "no running turn") || strings.Contains(low, "mismatch") || strings.Contains(low, "does not match") || strings.Contains(low, "expected active turn id") {
 			srv.ForgetTurn(req.ThreadID, expected)
+			fmt.Fprintf(a.cfg.Log, "codexagent: steer deferred conv=%d thread=%q client=%q target=%q rpc_code=%d reason=codex-rejected-target\n", req.ConvID, req.ThreadID, req.TurnKey, expected, re.Code)
 			return engine.ErrSteerExpired
 		}
 		return &engine.InputRejected{Reason: re.Message}
@@ -695,11 +722,13 @@ func (a *Agent) Attach(ctx context.Context, conv int64, thread, cwd string, bind
 		return engine.TUIEndpoint{}, nil, nil, err
 	}
 	ep := srv.Endpoint()
+	modern := engine.TUIReadinessRequested(ctx)
+	threads := a.tuiThreads
+	if modern {
+		threads = a.readyThreads
+	}
 	a.mu.Lock()
 	a.attached[conv]++
-	if thread != "" {
-		a.tuiThreads[thread]++
-	}
 	a.mu.Unlock()
 	// Register before publishing the endpoint. Native notifications and server
 	// requests are read in order, so binding completes before approvals route.
@@ -712,7 +741,34 @@ func (a *Agent) Attach(ctx context.Context, conv int64, thread, cwd string, bind
 		}
 	}()
 	var mu sync.Mutex
-	closed := false
+	closed, ready, counted := false, !modern, false
+	updateOwner := func() { // caller holds mu
+		want := ready && !closed && thread != ""
+		if want == counted {
+			return
+		}
+		a.mu.Lock()
+		if want {
+			threads[thread]++
+		} else {
+			threads[thread]--
+			if threads[thread] == 0 {
+				delete(threads, thread)
+			}
+		}
+		a.mu.Unlock()
+		counted = want
+	}
+	updateOwner() // the attachment has not been published yet
+	var setReady func(bool)
+	if modern {
+		setReady = func(value bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			ready = value
+			updateOwner()
+		}
+	}
 	unsubscribe := func() {}
 	if thread == "" {
 		unsubscribe = srv.Subscribe("", func(n codex.Notification) {
@@ -737,13 +793,15 @@ func (a *Agent) Attach(ctx context.Context, conv int64, thread, cwd string, bind
 			}
 			thread = p.Thread.ID
 			lease.Loaded(thread)
-			a.mu.Lock()
-			a.tuiThreads[thread]++
-			a.mu.Unlock()
+			if !modern {
+				updateOwner()
+			}
 			if err := bind(thread); err != nil {
 				fmt.Fprintf(a.cfg.Log, "codexagent: bind new TUI thread: %v\n", err)
 				cancel()
+				return
 			}
+			updateOwner()
 		})
 	}
 	var once sync.Once
@@ -751,26 +809,25 @@ func (a *Agent) Attach(ctx context.Context, conv int64, thread, cwd string, bind
 		once.Do(func() {
 			unsubscribe()
 			mu.Lock()
-			defer mu.Unlock()
 			closed = true
+			updateOwner()
+			closedThread := thread
 			cancel()
+			mu.Unlock()
 			a.mu.Lock()
 			a.attached[conv]--
-			if thread != "" {
-				a.tuiThreads[thread]--
-				if a.tuiThreads[thread] == 0 {
-					delete(a.tuiThreads, thread)
-				}
-			}
 			if a.attached[conv] == 0 {
 				delete(a.attached, conv)
 			}
 			a.mu.Unlock()
-			srv.AnswerPendingRequests(thread)
+			srv.AnswerPendingRequests(closedThread)
 			lease.Release()
 		})
 	}
-	return engine.TUIEndpoint{ThreadID: thread, URL: ep.URL, Token: ep.Token}, release, attached.Done(), nil
+	mu.Lock()
+	endpoint := engine.TUIEndpoint{ThreadID: thread, URL: ep.URL, Token: ep.Token, SetReady: setReady}
+	mu.Unlock()
+	return endpoint, release, attached.Done(), nil
 }
 func (a *Agent) Active() bool { return a.pool.Running() }
 
@@ -785,6 +842,13 @@ func (a *Agent) CurrentTurn(conv int64, thread string) string {
 		return srv.Info(thread).Turn
 	}
 	return ""
+}
+
+func (a *Agent) ApprovalWait(conv int64, thread, turn string) (waiting, unconfirmed bool) {
+	if srv := a.pool.Peek(key(conv)); srv != nil {
+		return srv.ApprovalWait(thread, turn)
+	}
+	return false, false
 }
 
 func (*Agent) TranscriptProgress() bool { return true }

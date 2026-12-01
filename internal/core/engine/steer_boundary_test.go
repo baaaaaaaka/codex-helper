@@ -44,7 +44,7 @@ func TestInputAdmittedBetweenSteerAndStart(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			a := &steerAgent{fakeAgent: newAgent(), current: tc.native, failure: errors.New("connection lost after write")}
+			a := &steerAgent{fakeAgent: newAgent(), current: tc.native, failure: errors.New("connection lost after write"), terminal: true}
 			e, err := New(Config{Store: st, Channel: channeltest.New(), Agent: a})
 			if err != nil {
 				t.Fatal(err)
@@ -81,8 +81,8 @@ func TestInputAdmittedBetweenSteerAndStart(t *testing.T) {
 				t.Fatal("deferred input was not steered on the next pass")
 			}
 			e.wg.Wait()
-			if a.count() != 1 || len(a.runLog()) != 0 || !e.convs[id].paused {
-				t.Fatal("uncertain input was replayed or failed to pause")
+			if a.count() != 1 || len(a.runLog()) != 0 || e.convs[id].paused {
+				t.Fatal("uncertain input was replayed or caused a lasting pause")
 			}
 			if err := st.Update(func(tx *store.Tx) error {
 				rows, err := tx.PendingOutbox(id)
@@ -91,7 +91,7 @@ func TestInputAdmittedBetweenSteerAndStart(t *testing.T) {
 				}
 				n := 0
 				for _, row := range rows {
-					if strings.Contains(row.Body, "may have reached Codex") {
+					if strings.Contains(row.Body, "could not confirm whether it received your additional input") {
 						n++
 					}
 				}

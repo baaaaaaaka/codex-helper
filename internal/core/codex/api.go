@@ -178,10 +178,18 @@ func (s *Server) ThreadRead(ctx context.Context, threadID string, includeTurns b
 
 // RecentTurns lists the newest turns of a thread, newest first.
 func (s *Server) RecentTurns(ctx context.Context, threadID string, limit int) ([]Turn, error) {
+	return s.recentTurns(ctx, threadID, limit, "")
+}
+
+func (s *Server) recentTurns(ctx context.Context, threadID string, limit int, view string) ([]Turn, error) {
 	var res struct {
 		Data []Turn `json:"data"`
 	}
-	err := s.Call(ctx, "thread/turns/list", map[string]any{"threadId": threadID, "limit": limit, "sortDirection": "desc"}, &res)
+	params := map[string]any{"threadId": threadID, "limit": limit, "sortDirection": "desc"}
+	if view != "" {
+		params["itemsView"] = view
+	}
+	err := s.Call(ctx, "thread/turns/list", params, &res)
 	return res.Data, err
 }
 
@@ -205,6 +213,39 @@ func (s *Server) FindTurn(ctx context.Context, threadID, clientID string) (Turn,
 		}
 	}
 	return Turn{}, false, nil
+}
+
+// ObserveSteer reads the exact target, including its input, without loading or
+// changing the native thread. The common case only reads a short recent page.
+func (s *Server) ObserveSteer(ctx context.Context, thread, client, target string) (string, bool, error) {
+	inspect := func(turns []Turn) (string, bool, bool) {
+		var terminal, seen bool
+		for _, t := range turns {
+			if t.HasClientID(client) {
+				return t.ID, false, true
+			}
+			if t.ID == target && target != "" {
+				seen = true
+				terminal = t.Status == StatusCompleted || t.Status == StatusInterrupted || t.Status == StatusFailed
+			}
+		}
+		return "", terminal, seen
+	}
+	const limit = 2
+	if turns, err := s.recentTurns(ctx, thread, limit, "full"); err == nil {
+		if delivered, terminal, seen := inspect(turns); seen {
+			return delivered, terminal, nil
+		}
+		if len(turns) < limit {
+			return "", false, nil
+		}
+	}
+	th, err := s.ThreadRead(ctx, thread, true)
+	if err != nil {
+		return "", false, err
+	}
+	delivered, terminal, _ := inspect(th.Turns)
+	return delivered, terminal, nil
 }
 
 // Input is one turn input element.

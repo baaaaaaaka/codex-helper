@@ -113,3 +113,59 @@ func isMCPToolApproval(params json.RawMessage) (bool, error) {
 	}
 	return kind == "mcp_tool_call", nil
 }
+
+type approvalPhase uint8
+
+const (
+	approvalPending approvalPhase = iota
+	approvalLegacyTerminal
+	approvalTerminal // delivered to a terminal; closing it cannot change its approval policy
+	approvalWriting
+	approvalWritten
+	approvalWriteUnconfirmed
+)
+
+type pendingApproval struct {
+	Thread string `json:"threadId"`
+	Turn   string `json:"turnId"`
+	phase  approvalPhase
+}
+
+// removeServerRequest is called with s.mu held.
+func (s *Server) removeServerRequest(id string) {
+	delete(s.serverRequests, id)
+	delete(s.approvals, id)
+}
+
+func (s *Server) recordApprovalWrite(m wireMsg, writeErr error, event string) {
+	key := string(m.ID)
+	s.mu.Lock()
+	if pending, ok := s.approvals[key]; ok {
+		pending.phase = approvalWritten
+		if writeErr != nil {
+			pending.phase = approvalWriteUnconfirmed
+		}
+		s.approvals[key] = pending
+	}
+	s.mu.Unlock()
+	if writeErr != nil {
+		// Keep reading for a resolution from a native client. The reader
+		// owns disconnect handling if the shared connection actually ends.
+		event = "reply write failed"
+	}
+	s.logApproval(m, event)
+}
+
+// ApprovalWait reports a native approval that remains pending on this thread.
+func (s *Server) ApprovalWait(thread, turn string) (waiting, unconfirmed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.approvals {
+		if p.Thread != thread || (turn != "" && p.Turn != "" && p.Turn != turn) {
+			continue
+		}
+		waiting = waiting || p.phase == approvalTerminal || p.phase == approvalLegacyTerminal
+		unconfirmed = unconfirmed || p.phase == approvalWriteUnconfirmed
+	}
+	return waiting, unconfirmed
+}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 )
@@ -590,5 +591,72 @@ func TestGatesAndMeta(t *testing.T) {
 	}))
 	if _, ok, err := s.Meta("engine_user_title:999998"); err != nil || ok {
 		t.Fatalf("deleted meta still present: %v %v", ok, err)
+	}
+}
+
+func TestDeliveryWaitNoticeUsesOnlyLocalBackoff(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		t.Run(map[bool]string{true: "local-rejection", false: "service-backoff"}[local], func(t *testing.T) {
+			s, clock := openTest(t)
+			conv := newWork(t, s, "a")
+			mustT(t, s.Update(func(tx *Tx) error {
+				if _, err := tx.Enqueue(conv, []OutMsg{
+					out("turn:1:final:0", OutFinal),
+					out("turn:2:final:0", OutFinal),
+					out("turn:3:waiting:1:delivery:0", OutNotice),
+				}); err != nil {
+					return err
+				}
+				rows, err := tx.ActiveOutbox(conv)
+				if err != nil {
+					return err
+				}
+				first, second, reminder := rows[0].ID, rows[1].ID, rows[2].ID
+				if _, err := tx.BeginSend(first); err != nil {
+					return err
+				}
+				choose := func(now int64, want int64) {
+					t.Helper()
+					found, err := tx.NextSendable(now)
+					if err != nil || (want == 0 && len(found) != 0) ||
+						(want != 0 && (len(found) != 1 || found[0].ID != want)) {
+						t.Fatalf("next send=%v %v, want row %d", found, err, want)
+					}
+				}
+				now := clock.now().UnixMilli()
+				choose(now, 0)
+				at := now + 10_000
+				if local {
+					if err := tx.RequeueAfterSendFailure(first, at); err != nil {
+						return err
+					}
+					choose(now, reminder)
+					if _, err := tx.BeginSend(second); !errors.Is(err, ErrState) {
+						t.Fatalf("ordinary final bypassed FIFO: %v", err)
+					}
+					if _, err := tx.BeginSend(reminder); err != nil {
+						return err
+					}
+					choose(now, 0)
+					choose(at, 0)
+					if _, err := tx.BeginSend(first); !errors.Is(err, ErrState) {
+						t.Fatalf("due retry bypassed an in-flight reminder: %v", err)
+					}
+					if err := tx.MarkSent(reminder, "reminder"); err != nil {
+						return err
+					}
+				} else {
+					if err := tx.Requeue(first, at); err != nil {
+						return err
+					}
+					choose(now, 0)
+					if _, err := tx.BeginSend(reminder); !errors.Is(err, ErrState) {
+						t.Fatalf("notice bypassed a service retry window: %v", err)
+					}
+				}
+				choose(at, first)
+				return nil
+			}))
+		})
 	}
 }

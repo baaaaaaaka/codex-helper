@@ -46,6 +46,9 @@ type RemoteBroker struct {
 	closed   bool
 	clientWS *websocket.Conn
 
+	sharedThread string
+	sharedReady  func(bool)
+
 	transportWriteMu sync.Mutex
 	clientWriteMu    sync.Mutex
 	approvalMu       sync.Mutex
@@ -65,6 +68,8 @@ type RemoteBrokerOptions struct {
 	ServerRequestHandler AppServerServerRequestHandler
 	ListenAddress        string
 	Log                  io.Writer
+	SharedThread         string     // empty for a new shared thread
+	SharedReady          func(bool) // optional native subscription observer
 }
 
 func StartRemoteBroker(ctx context.Context, options RemoteBrokerOptions) (*RemoteBroker, error) {
@@ -97,6 +102,8 @@ func StartRemoteBroker(ctx context.Context, options RemoteBrokerOptions) (*Remot
 	}
 	broker := &RemoteBroker{
 		transport:                 transport,
+		sharedThread:              options.SharedThread,
+		sharedReady:               options.SharedReady,
 		handler:                   handler,
 		listener:                  listener,
 		url:                       "ws://" + listener.Addr().String(),
@@ -225,14 +232,19 @@ func (b *RemoteBroker) serveConnection(parent context.Context, connection *webso
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	errors := make(chan error, 2)
-	go b.relayClientToAppServer(ctx, connection, errors)
-	go b.relayAppServerToClient(ctx, connection, errors)
+	var subscription *brokerSubscription
+	if b.sharedReady != nil {
+		subscription = &brokerSubscription{thread: b.sharedThread, ready: b.sharedReady}
+		defer subscription.close()
+	}
+	go b.relayClientToAppServer(ctx, connection, errors, subscription)
+	go b.relayAppServerToClient(ctx, connection, errors, subscription)
 	if err := <-errors; err != nil {
 		b.logf("remote broker connection ended: %v", err)
 	}
 }
 
-func (b *RemoteBroker) relayClientToAppServer(ctx context.Context, connection *websocket.Conn, done chan<- error) {
+func (b *RemoteBroker) relayClientToAppServer(ctx context.Context, connection *websocket.Conn, done chan<- error, subscription *brokerSubscription) {
 	for {
 		messageType, payload, err := connection.ReadMessage()
 		if err != nil {
@@ -242,6 +254,9 @@ func (b *RemoteBroker) relayClientToAppServer(ctx context.Context, connection *w
 		if messageType != websocket.TextMessage {
 			continue
 		}
+		if subscription != nil {
+			subscription.request(payload)
+		}
 		if err := b.writeTransport(ctx, payload); err != nil {
 			sendBrokerError(ctx, done, err)
 			return
@@ -249,10 +264,20 @@ func (b *RemoteBroker) relayClientToAppServer(ctx context.Context, connection *w
 	}
 }
 
-func (b *RemoteBroker) relayAppServerToClient(ctx context.Context, connection *websocket.Conn, done chan<- error) {
+func (b *RemoteBroker) relayAppServerToClient(ctx context.Context, connection *websocket.Conn, done chan<- error, subscription *brokerSubscription) {
 	for {
 		gate := newRemoteBrokerRecordGate(ctx, b, connection)
-		read, err := readAppServerRecord(ctx, b.transport, gate.WriteChunk)
+		write := gate.WriteChunk
+		var response subscriptionResponse
+		if subscription != nil {
+			write = func(chunk []byte) error {
+				if !response.stopped && subscription.awaitingResponse() {
+					response.scan(chunk)
+				}
+				return gate.WriteChunk(chunk)
+			}
+		}
+		read, err := readAppServerRecord(ctx, b.transport, write)
 		if err != nil {
 			gate.Abort()
 			sendBrokerError(ctx, done, err)
@@ -262,6 +287,9 @@ func (b *RemoteBroker) relayAppServerToClient(ctx context.Context, connection *w
 			gate.Abort()
 			sendBrokerError(ctx, done, errAppServerProcessStdoutClosed)
 			return
+		}
+		if response.matched {
+			subscription.response(response.id, response.success)
 		}
 		if err := gate.Finish(); err != nil {
 			gate.Abort()

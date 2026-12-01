@@ -150,7 +150,7 @@ func (e *Engine) tryStart(ctx context.Context, id int64, sem chan struct{}) bool
 	e.mu.Lock()
 	cs := e.convs[id]
 	ok := cs != nil && (cs.kind == store.KindWork || cs.kind == store.KindControl) && cs.state == store.ConvActive && !cs.paused &&
-		cs.running == nil && !e.now().Before(cs.capWake) && !e.draining() && !e.stopping.Load() && e.readyLocked(cs)
+		cs.running == nil && cs.steerCheck == nil && !e.now().Before(cs.capWake) && !e.draining() && !e.stopping.Load() && e.readyLocked(cs)
 	var (
 		lastEnd      time.Time
 		batchThrough int64
@@ -728,6 +728,9 @@ func (e *Engine) clearRun(id int64, rs *runState) {
 	e.mu.Lock()
 	if cs := e.convs[id]; cs != nil && cs.running == rs {
 		cs.running = nil
+		if cs.steerCheck != nil {
+			wake(cs.steerCheck)
+		}
 	}
 	e.mu.Unlock()
 	e.heatUser(id)
@@ -1304,6 +1307,10 @@ func (e *Engine) reconcile(ctx context.Context, turns []store.Turn) {
 			for _, tr := range rows {
 				if ctx.Err() != nil {
 					return
+				}
+				if tr.Steering && tr.State == store.TurnStarting {
+					e.startSteerCheck(ctx, cs, tr, true)
+					continue
 				}
 				e.reconcileTurn(ctx, cs, tr)
 			}

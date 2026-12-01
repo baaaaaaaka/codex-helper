@@ -1,5 +1,5 @@
 // Package tuilease holds a TUI lease through one authenticated local HTTP
-// connection. RPC and notifications travel directly to native app-server.
+// connection.
 package tuilease
 
 import (
@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"database/sql"
+	"github.com/baaaaaaaka/codex-helper/internal/codexrunner"
 	"github.com/baaaaaaaka/codex-helper/internal/core/engine"
 	"github.com/baaaaaaaka/codex-helper/internal/sqlitestate"
 )
@@ -60,6 +61,7 @@ func Listen(path, codexHome string, e Attacher, secureFile func(string) error) (
 		var p struct {
 			Thread string `json:"threadId"`
 			Cwd    string `json:"cwd"`
+			Mode   string `json:"approvalMode"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&p); err != nil || (p.Thread == "" && p.Cwd == "") {
 			http.Error(w, "invalid thread", 400)
@@ -69,12 +71,16 @@ func Listen(path, codexHome string, e Attacher, secureFile func(string) error) (
 		var release func()
 		var done <-chan struct{}
 		var err error
+		ctx := r.Context()
+		if p.Mode == "manual" || p.Mode == "automatic" {
+			ctx = engine.WithTUIReadiness(ctx)
+		}
 		if p.Thread != "" {
-			endpoint, release, done, err = e.Attach(r.Context(), p.Thread)
+			endpoint, release, done, err = e.Attach(ctx, p.Thread)
 		} else if creator, ok := e.(interface {
 			AttachNew(context.Context, string) (engine.TUIEndpoint, func(), <-chan struct{}, error)
 		}); ok {
-			endpoint, release, done, err = creator.AttachNew(r.Context(), p.Cwd)
+			endpoint, release, done, err = creator.AttachNew(ctx, p.Cwd)
 		} else {
 			err = engine.ErrUnmanagedThread
 		}
@@ -87,6 +93,28 @@ func Listen(path, codexHome string, e Attacher, secureFile func(string) error) (
 			return
 		}
 		defer release()
+		if endpoint.SetReady != nil {
+			mode := codexrunner.ApprovalModeManual
+			if p.Mode == "automatic" {
+				mode = codexrunner.ApprovalModeAutomatic
+			}
+			broker, err := codexrunner.StartRemoteBroker(ctx, codexrunner.RemoteBrokerOptions{
+				Starter:      codexrunner.RemoteAppServerStarter{URL: endpoint.URL, Token: endpoint.Token},
+				ApprovalMode: mode,
+				SharedThread: endpoint.ThreadID,
+				SharedReady:  endpoint.SetReady,
+			})
+			if err != nil {
+				http.Error(w, "native TUI connection unavailable", http.StatusConflict)
+				return
+			}
+			defer func() {
+				shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = broker.Close(shutdown)
+			}()
+			endpoint.URL, endpoint.Token, endpoint.Brokered = broker.URL(), broker.AuthToken(), true
+		}
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		if err := json.NewEncoder(w).Encode(endpoint); err != nil {
 			return
@@ -119,11 +147,22 @@ func (l *Lease) Close() error { return l.body.Close() }
 
 // Acquire returns nil when no compatible local helper manages this thread.
 // A live helper rejecting admission is an error, never a fallback writer.
-func Acquire(ctx context.Context, path, codexHome, thread string) (*Lease, error) {
-	return acquire(ctx, path, codexHome, `{"threadId":`+quoted(thread)+`}`)
+func Acquire(ctx context.Context, path, codexHome, thread string, mode ...codexrunner.ApprovalMode) (*Lease, error) {
+	return acquire(ctx, path, codexHome, attachPayload("threadId", thread, mode))
 }
-func AcquireNew(ctx context.Context, path, codexHome, cwd string) (*Lease, error) {
-	return acquire(ctx, path, codexHome, `{"cwd":`+quoted(cwd)+`}`)
+func AcquireNew(ctx context.Context, path, codexHome, cwd string, mode ...codexrunner.ApprovalMode) (*Lease, error) {
+	return acquire(ctx, path, codexHome, attachPayload("cwd", cwd, mode))
+}
+func attachPayload(key, value string, mode []codexrunner.ApprovalMode) string {
+	payload := map[string]string{key: value}
+	if len(mode) != 0 {
+		payload["approvalMode"] = "manual"
+		if mode[0] == codexrunner.ApprovalModeAutomatic {
+			payload["approvalMode"] = "automatic"
+		}
+	}
+	raw, _ := json.Marshal(payload)
+	return string(raw)
 }
 func acquire(ctx context.Context, path, codexHome, payload string) (*Lease, error) {
 	d, err := readDescriptor(path)
@@ -177,7 +216,6 @@ func acquire(ctx context.Context, path, codexHome, payload string) (*Lease, erro
 	}()
 	return &Lease{Endpoint: ep, body: resp.Body, Done: done}, nil
 }
-func quoted(s string) string { b, _ := json.Marshal(s); return string(b) }
 
 func writeDescriptor(path string, d descriptor, secure func(string) error) error {
 	return sqlitestate.PublishSnapshot(path, secure, func(tx *sql.Tx) error {

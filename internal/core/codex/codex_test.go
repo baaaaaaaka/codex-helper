@@ -303,6 +303,9 @@ func TestRunTurnLostCompletionIsPolled(t *testing.T) {
 	if err != nil || res.Status != StatusCompleted || res.Final != "ANSWER hold me" {
 		t.Fatalf("%v %+v", err, res)
 	}
+	if got := s.Info(th.ID).Turn; got != "" {
+		t.Fatalf("finished turn %q remains in the active snapshot", got)
+	}
 }
 
 func TestRunTurnRejectedAndCapacity(t *testing.T) {

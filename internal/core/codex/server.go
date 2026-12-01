@@ -39,6 +39,8 @@ type Config struct {
 	Observe         func(*Server, Notification)
 	// IgnoreServerRequest leaves requests to an attached native TUI.
 	IgnoreServerRequest func(json.RawMessage) bool
+	// ApprovalOwner reports the legacy lease and confirmed terminal owners.
+	ApprovalOwner func(thread string) (legacy, ready bool)
 	// Configure, when set, adjusts the command before it starts (the
 	// caller's environment and execution identity); an error fails Start.
 	Configure func(cmd *exec.Cmd) error
@@ -87,7 +89,8 @@ type Server struct {
 	in  io.WriteCloser
 
 	mu                sync.Mutex
-	serverRequests    map[string]wireMsg // requests awaiting a TUI or helper answer
+	serverRequests    map[string]wireMsg
+	approvals         map[string]pendingApproval
 	questionBackendID uint64
 	nextID            int64
 	pending           map[int64]chan rpcResult
@@ -415,32 +418,64 @@ func (s *Server) handleLine(line []byte) {
 	}
 	switch {
 	case m.Method != "" && len(m.ID) > 0:
+		approval := isApprovalRequest(m)
+		var pending pendingApproval
+		if approval {
+			_ = json.Unmarshal(m.Params, &pending)
+			if s.cfg.ApprovalOwner != nil {
+				legacy, ready := s.cfg.ApprovalOwner(pending.Thread)
+				if ready {
+					pending.phase = approvalTerminal
+				} else if legacy {
+					pending.phase = approvalLegacyTerminal
+				}
+			}
+		}
 		s.mu.Lock()
+		key := string(m.ID)
+		if approval {
+			if _, exists := s.approvals[key]; exists {
+				s.mu.Unlock()
+				return
+			}
+			if s.approvals == nil {
+				s.approvals = make(map[string]pendingApproval)
+			}
+			s.approvals[key] = pending
+		}
 		if s.serverRequests == nil {
 			s.serverRequests = map[string]wireMsg{}
 		}
-		s.serverRequests[string(m.ID)] = m
+		s.serverRequests[key] = m
 		s.mu.Unlock()
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			if isApprovalRequest(m) {
+			if approval {
 				s.logApproval(m, "received")
 			}
 			s.answer(m)
 		}()
 	case m.Method != "":
 		var p struct {
-			ThreadID string `json:"threadId"`
+			ThreadID  string              `json:"threadId"`
+			RequestID json.RawMessage     `json:"requestId"`
+			Turn      struct{ ID string } `json:"turn"`
 		}
 		_ = json.Unmarshal(m.Params, &p)
-		if m.Method == "serverRequest/resolved" {
-			var resolved struct {
-				RequestID json.RawMessage `json:"requestId"`
-			}
-			if json.Unmarshal(m.Params, &resolved) == nil {
+		switch m.Method {
+		case "serverRequest/resolved":
+			s.mu.Lock()
+			s.removeServerRequest(string(p.RequestID))
+			s.mu.Unlock()
+		case "turn/completed":
+			if p.Turn.ID != "" {
 				s.mu.Lock()
-				delete(s.serverRequests, string(resolved.RequestID))
+				for id, req := range s.approvals {
+					if req.Thread == p.ThreadID && req.Turn == p.Turn.ID {
+						s.removeServerRequest(id)
+					}
+				}
 				s.mu.Unlock()
 			}
 		}
@@ -488,45 +523,74 @@ func (s *Server) handleLine(line []byte) {
 }
 
 func (s *Server) answer(m wireMsg) {
-	approval := isApprovalRequest(m)
+	key := string(m.ID)
+	s.mu.Lock()
+	approval, knownApproval := s.approvals[key]
+	s.mu.Unlock()
 	var p struct {
 		Thread string `json:"threadId"`
 	}
 	_ = json.Unmarshal(m.Params, &p)
+	legacy, ready := false, false
+	if knownApproval && s.cfg.ApprovalOwner != nil {
+		legacy, ready = s.cfg.ApprovalOwner(p.Thread)
+	} else if s.cfg.IgnoreServerRequest != nil {
+		legacy = s.cfg.IgnoreServerRequest(m.Params)
+	}
 	s.mu.Lock()
+	_, pending := s.serverRequests[key]
 	hidden := s.temporary[p.Thread]
-	if hidden {
-		delete(s.serverRequests, string(m.ID))
+	if !pending {
+		s.mu.Unlock()
+		return
+	}
+	if knownApproval {
+		approval = s.approvals[key]
+		if approval.phase >= approvalWriting {
+			s.mu.Unlock()
+			return
+		}
+		if !hidden && (ready || approval.phase == approvalTerminal) {
+			approval.phase = approvalTerminal
+			s.approvals[key] = approval
+			s.mu.Unlock()
+			s.logApproval(m, "left to attached TUI")
+			return
+		}
+		if !hidden && legacy {
+			approval.phase = approvalLegacyTerminal
+			s.approvals[key] = approval
+			s.mu.Unlock()
+			s.logApproval(m, "left to attached TUI")
+			return
+		}
+		approval.phase = approvalWriting
+		s.approvals[key] = approval
 	}
 	s.mu.Unlock()
+
+	if !hidden && m.Method == "item/tool/requestUserInput" && s.cfg.QuestionRequest != nil && s.cfg.QuestionRequest(s, m.ID, m.Params) {
+		return
+	}
+	if !knownApproval {
+		if !hidden && legacy {
+			return
+		}
+		s.mu.Lock()
+		_, pending = s.serverRequests[key]
+		s.removeServerRequest(key)
+		s.mu.Unlock()
+		if !pending {
+			return
+		}
+	}
 	if hidden {
 		err := s.write(wireMsg{ID: m.ID, Error: &RPCError{Code: -32601, Message: "interaction disabled for temporary title"}})
-		if approval {
-			event := "error reply written"
-			if err != nil {
-				event = "reply write failed"
-			}
-			s.logApproval(m, event)
+		if knownApproval {
+			s.recordApprovalWrite(m, err, "error reply written")
 		}
 		return
 	}
-
-	if m.Method == "item/tool/requestUserInput" && s.cfg.QuestionRequest != nil && s.cfg.QuestionRequest(s, m.ID, m.Params) {
-		return
-	}
-	if s.cfg.IgnoreServerRequest != nil && s.cfg.IgnoreServerRequest(m.Params) {
-		if approval {
-			s.logApproval(m, "left to attached TUI")
-		}
-		return
-	}
-	s.mu.Lock()
-	_, pending := s.serverRequests[string(m.ID)]
-	delete(s.serverRequests, string(m.ID))
-	s.mu.Unlock()
-	if !pending {
-		return
-	} // another client resolved it, or detach already answered
 	handler := s.cfg.OnServerRequest
 	if handler == nil {
 		handler = AutoApprove
@@ -542,17 +606,15 @@ func (s *Server) answer(m wireMsg) {
 		reply.Result = res
 	}
 	writeErr := s.write(reply)
-	if approval {
+	if knownApproval {
 		event := "reply written"
 		switch {
-		case writeErr != nil:
-			event = "reply write failed"
 		case reply.Error != nil:
 			event = "error reply written"
 		case s.cfg.OnServerRequest == nil:
 			event = "auto-approval reply written"
 		}
-		s.logApproval(m, event)
+		s.recordApprovalWrite(m, writeErr, event)
 	} else if writeErr != nil && !s.Exited() {
 		fmt.Fprintf(s.cfg.Log, "codex: answer %s: %v\n", m.Method, writeErr)
 	}
