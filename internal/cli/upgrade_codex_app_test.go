@@ -204,7 +204,7 @@ func TestRootUpgradeCodexAppDispatchesMacManagedUpdate(t *testing.T) {
 	codexAppGOOS = func() string { return "darwin" }
 	codexAppGOARCH = func() string { return "arm64" }
 	codexAppIsWSL = func() bool { return false }
-	codexAppMacProcessRunningFn = func(context.Context) (bool, error) { return false, nil }
+	codexAppMacProcessRunningFn = func(context.Context, *execIdentity) (string, error) { return "", nil }
 	home := filepath.Join(t.TempDir(), "home")
 	codexAppUserHomeDir = func() (string, error) { return home, nil }
 	codexAppWindowsManagedRootFn = func(context.Context) (string, error) {
@@ -248,7 +248,7 @@ func TestRootUpgradeCodexAppRejectsRunningMacAppBeforeConfigOrProxyWork(t *testi
 	codexAppGOOS = func() string { return "darwin" }
 	codexAppGOARCH = func() string { return "arm64" }
 	codexAppIsWSL = func() bool { return false }
-	codexAppMacProcessRunningFn = func(context.Context) (bool, error) { return true, nil }
+	codexAppMacProcessRunningFn = func(context.Context, *execIdentity) (string, error) { return "fixture", nil }
 	codexAppEnsureProxyURLFn = func(context.Context, *config.Store, config.Profile, []config.Instance, io.Writer) (string, error) {
 		t.Fatal("running app must fail before proxy startup")
 		return "", nil
@@ -308,9 +308,9 @@ func TestRootUpgradeCodexAppRejectsUnsupportedMacArchitecture(t *testing.T) {
 	codexAppGOOS = func() string { return "darwin" }
 	codexAppGOARCH = func() string { return "ppc64" }
 	codexAppIsWSL = func() bool { return false }
-	codexAppMacProcessRunningFn = func(context.Context) (bool, error) {
+	codexAppMacProcessRunningFn = func(context.Context, *execIdentity) (string, error) {
 		t.Fatal("unsupported architecture must fail before process detection")
-		return false, nil
+		return "", nil
 	}
 
 	cmd := newRootCmd()

@@ -59,87 +59,51 @@ func TestEnsureCodexAppGatewayURLPreservesHealthyLegacyPort(t *testing.T) {
 	}
 }
 
-func TestEnsureCodexAppGatewayURLAdoptsPrunedDesktopPort(t *testing.T) {
+func TestEnsureCodexAppGatewayURLKeepsProfilesOnSeparatePorts(t *testing.T) {
 	stateDir := t.TempDir()
 	resetAppGatewayEnsureHooks(t, stateDir)
-	server, port := startAppGatewayHealthServer(t, "legacy-owner", true)
+	server, otherPort := startAppGatewayHealthServer(t, "other-profile-owner", true)
 	defer server.Close()
-	store, profile := appGatewayTestStore(t, nil)
+	store, profile := appGatewayTestStore(t, []config.Instance{{
+		ID: "other-profile-owner", ProfileID: "other-profile", Kind: config.InstanceKindDaemon, HTTPPort: otherPort,
+	}})
+	appGatewayWaitFn = func(context.Context, int, string) error { return nil }
 
-	appGatewayDiscoverDesktopProxyPorts = func(context.Context) ([]int, error) {
-		return []int{port}, nil
+	if _, err := ensureCodexAppGatewayURL(context.Background(), store, profile, nil, nil); err != nil {
+		t.Fatal(err)
 	}
-	var startCalls atomic.Int32
-	appGatewayStartDetachedFn = func(*config.Store, config.Profile, *appgateway.Registry, appgateway.Registration, string, io.Writer) (*detachedProcess, error) {
-		startCalls.Add(1)
-		return nil, nil
-	}
-	got, err := ensureCodexAppGatewayURL(context.Background(), store, profile, nil, nil)
+	reg, err := appgateway.LoadReadOnly(stateDir, profile.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != fmt.Sprintf("http://127.0.0.1:%d", port) {
-		t.Fatalf("adopted URL = %q", got)
+	if reg.HTTPPort == otherPort || reg.ReplacedInstanceID != "" {
+		t.Fatalf("registration claimed another profile's listener: %#v", reg)
 	}
+}
+
+func TestEnsureCodexAppGatewayURLRejectsUnverifiedPendingMigration(t *testing.T) {
+	stateDir := t.TempDir()
+	resetAppGatewayEnsureHooks(t, stateDir)
+	store, profile := appGatewayTestStore(t, nil)
 	registry, err := appgateway.NewRegistry(stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { registry.Close() })
-	reg, err := registry.Load(profile.ID)
+	defer registry.Close()
+	reg, err := registry.Ensure(context.Background(), profile.ID, appGatewayProfileFingerprint(profile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reg.HTTPPort != port || reg.ReplacedInstanceID != "legacy-owner" || startCalls.Load() != 1 {
-		t.Fatalf("pruned-port migration = %#v/start calls %d", reg, startCalls.Load())
+	reg.ReplacedInstanceID = "unknown-legacy-owner"
+	if err := registry.Save(reg); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestEnsureCodexAppGatewayURLRefusesAmbiguousOrOccupiedDesktopPorts(t *testing.T) {
-	tests := []struct {
-		name       string
-		ports      func(t *testing.T) []int
-		wantSubstr string
-	}{
-		{
-			name:       "ambiguous",
-			ports:      func(*testing.T) []int { return []int{3804, 2743} },
-			wantSubstr: "multiple proxy ports",
-		},
-		{
-			name: "occupied-without-identity",
-			ports: func(t *testing.T) []int {
-				listener, err := net.Listen("tcp", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = listener.Close() })
-				return []int{listener.Addr().(*net.TCPAddr).Port}
-			},
-			wantSubstr: "occupied proxy port",
-		},
+	appGatewayStartDetachedFn = func(*config.Store, config.Profile, *appgateway.Registry, appgateway.Registration, string, io.Writer) (*detachedProcess, error) {
+		t.Fatal("attempted to take over an unverified legacy port")
+		return nil, nil
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			stateDir := t.TempDir()
-			resetAppGatewayEnsureHooks(t, stateDir)
-			store, profile := appGatewayTestStore(t, nil)
-			appGatewayDiscoverDesktopProxyPorts = func(context.Context) ([]int, error) {
-				return tc.ports(t), nil
-			}
-			var startCalls atomic.Int32
-			appGatewayStartDetachedFn = func(*config.Store, config.Profile, *appgateway.Registry, appgateway.Registration, string, io.Writer) (*detachedProcess, error) {
-				startCalls.Add(1)
-				return nil, nil
-			}
-			_, err := ensureCodexAppGatewayURL(context.Background(), store, profile, nil, nil)
-			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
-				t.Fatalf("migration error = %v, want %q", err, tc.wantSubstr)
-			}
-			if startCalls.Load() != 0 {
-				t.Fatalf("refused migration started a daemon: %d", startCalls.Load())
-			}
-		})
+	if _, err := ensureCodexAppGatewayURL(context.Background(), store, profile, nil, nil); err == nil || !strings.Contains(err.Error(), "cannot verify the previous owner") {
+		t.Fatalf("legacy port error = %v", err)
 	}
 }
 
@@ -287,19 +251,16 @@ func TestEnsureCodexAppGatewayURLConcurrentCallsReuseOnePendingGateway(t *testin
 func resetAppGatewayEnsureHooks(t *testing.T, stateDir string) {
 	t.Helper()
 	oldRegistryDir := appGatewayRegistryDirFn
-	oldDiscover := appGatewayDiscoverDesktopProxyPorts
 	oldEnsureService := appGatewayEnsureServiceFn
 	oldStart := appGatewayStartDetachedFn
 	oldWait := appGatewayWaitFn
 	t.Cleanup(func() {
 		appGatewayRegistryDirFn = oldRegistryDir
-		appGatewayDiscoverDesktopProxyPorts = oldDiscover
 		appGatewayEnsureServiceFn = oldEnsureService
 		appGatewayStartDetachedFn = oldStart
 		appGatewayWaitFn = oldWait
 	})
 	appGatewayRegistryDirFn = func() (string, error) { return stateDir, nil }
-	appGatewayDiscoverDesktopProxyPorts = func(context.Context) ([]int, error) { return nil, nil }
 	appGatewayEnsureServiceFn = func(context.Context, *config.Store, config.Profile, appgateway.Registration, string) (bool, error) {
 		return false, nil
 	}

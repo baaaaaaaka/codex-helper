@@ -12,6 +12,7 @@ func runUpgradeCodexAppFromRoot(cmd *cobra.Command, root *rootOptions) error {
 	if err := validateCodexDesktopAppUpdatePlatform(); err != nil {
 		return err
 	}
+	var identity *execIdentity
 	if codexAppGOOS() == "windows" {
 		if err := ensureCodexWindowsAppWriteAllowed("upgrade the CXP-managed ChatGPT app"); err != nil {
 			elevated, elevationErr := codexAppTokenElevationFn()
@@ -23,7 +24,12 @@ func runUpgradeCodexAppFromRoot(cmd *cobra.Command, root *rootOptions) error {
 			}
 		}
 	} else if codexAppGOOS() == "darwin" {
-		if err := rejectRunningCodexDesktopMacApp(cmd.Context()); err != nil {
+		paths, err := resolveEffectiveLaunchPaths(root.configPath, "", "")
+		if err != nil {
+			return err
+		}
+		identity = paths.ExecIdentity
+		if err := rejectRunningCodexDesktopMacApp(cmd.Context(), identity); err != nil {
 			return err
 		}
 	}
@@ -44,7 +50,7 @@ func runUpgradeCodexAppFromRoot(cmd *cobra.Command, root *rootOptions) error {
 		return err
 	}
 
-	installOpts := codexDesktopAppOptions{Log: cmd.ErrOrStderr()}
+	installOpts := codexDesktopAppOptions{ExecIdentity: identity, Log: cmd.ErrOrStderr()}
 	if profileRef != "" || upgradeUsesProxy(cfg) {
 		profile, err := selectProfile(cfg, profileRef)
 		if err != nil {

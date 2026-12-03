@@ -1310,11 +1310,11 @@ func TestPrintCodexAppAuthPromptNoOpenBrowserDoesNotPromiseAutoOpen(t *testing.T
 }
 
 func TestCodexAppAuthWindowsProxyReachabilityScriptChecksHealthEndpoint(t *testing.T) {
-	script := codexAppAuthWindowsProxyReachabilityScript("127.0.0.1", "23123")
+	script := codexAppAuthWindowsProxyReachabilityScript("127.0.0.1", "23123", "wsl-gateway")
 	for _, want := range []string{
 		"http://127.0.0.1:23123/_codex_proxy/health",
-		"Invoke-RestMethod",
-		"$response.ok",
+		"System.Net.Http.HttpClient",
+		"@(200,503)",
 		"$response.instanceId",
 		"System.Net.Sockets.TcpClient",
 		"[Environment]::NewLine",
@@ -1457,8 +1457,10 @@ func TestCodexAppAuthWindowsPowerShellScriptsParseWhenAvailable(t *testing.T) {
 		t.Skipf("%s not found", name)
 	}
 	scripts := map[string]string{
-		"reachability": codexAppAuthWindowsProxyReachabilityScript("127.0.0.1", "23123"),
-		"browser":      codexAppAuthWindowsProxyBrowserScript("https://chatgpt.example/codex/device", "http://127.0.0.1:23123", "run one"),
+		"reachability":   codexAppAuthWindowsProxyReachabilityScript("127.0.0.1", "23123", "wsl-gateway"),
+		"browser":        codexAppAuthWindowsProxyBrowserScript("https://chatgpt.example/codex/device", "http://127.0.0.1:23123", "run one"),
+		"managed-launch": codexDesktopWindowsManagedLaunchScript(codexDesktopAppOptions{}, "ChatGPT.exe"),
+		"legacy-launch":  codexDesktopWindowsInstallAndLaunchScript(codexDesktopAppOptions{}),
 	}
 	for label, script := range scripts {
 		t.Run(label, func(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -39,7 +39,7 @@ func upgradeCodexDesktopAppMac(ctx context.Context, opts codexDesktopAppOptions)
 		if err := ensurePathOwnedByIdentity(installDir, opts.ExecIdentity); err != nil {
 			return fmt.Errorf("set ChatGPT install directory ownership: %w", err)
 		}
-		if err := rejectRunningCodexDesktopMacApp(ctx); err != nil {
+		if err := rejectRunningCodexDesktopMacApp(ctx, opts.ExecIdentity); err != nil {
 			return err
 		}
 		if err := cleanCodexDesktopMacStagingDirs(installDir); err != nil {
@@ -127,44 +127,62 @@ func withCodexDesktopMacLock(ctx context.Context, home string, identity *execIde
 	return fn()
 }
 
-func rejectRunningCodexDesktopMacApp(ctx context.Context) error {
-	running, err := codexAppMacProcessRunningFn(ctx)
+func rejectRunningCodexDesktopMacApp(ctx context.Context, identity *execIdentity) error {
+	process, err := codexAppMacProcessRunningFn(ctx, identity)
 	if err != nil {
-		return fmt.Errorf("check whether ChatGPT is running: %w", err)
+		return fmt.Errorf("check whether the Codex desktop app is running: %w", err)
 	}
-	if running {
-		return errors.New("ChatGPT or Codex is running; quit every desktop app instance, including copies in /Applications, and do not reopen one until the upgrade finishes")
+	if process != "" {
+		return fmt.Errorf("Codex desktop app is running (%s); quit every desktop app instance before upgrading", process)
 	}
 	return nil
 }
 
-func rejectRunningCodexDesktopMacLaunch(ctx context.Context) error {
-	running, err := codexAppMacProcessRunningFn(ctx)
+func rejectRunningCodexDesktopMacLaunch(ctx context.Context, identity *execIdentity) error {
+	process, err := codexAppMacProcessRunningFn(ctx, identity)
 	if err != nil {
-		return fmt.Errorf("check whether ChatGPT is running: %w", err)
+		return fmt.Errorf("check whether the Codex desktop app is running: %w", err)
 	}
-	if running {
-		return errors.New("ChatGPT or Codex is already running; quit all instances before launching through CXP to ensure it uses the current-user app")
+	if process != "" {
+		return fmt.Errorf("Codex desktop app is already running (%s); quit it before launching through CXP to ensure it uses the current-user app", process)
 	}
 	return nil
 }
 
-func codexDesktopMacAppProcessRunning(ctx context.Context) (bool, error) {
-	for _, processName := range []string{codexDesktopMacCurrentExecutableName, codexDesktopMacLegacyExecutableName} {
-		output, err := codexAppCommandOutput(ctx, "/usr/bin/pgrep", "-x", processName)
-		if err == nil {
-			if strings.TrimSpace(string(output)) != "" {
-				return true, nil
-			}
-			continue
-		}
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			continue
-		}
-		return false, fmt.Errorf("pgrep %s failed: %w", processName, err)
+func codexDesktopMacAppProcessRunning(ctx context.Context, identity *execIdentity) (string, error) {
+	uid := os.Geteuid()
+	if identity != nil {
+		uid = int(identity.UID)
 	}
-	return false, nil
+	owner := strconv.Itoa(uid)
+	output, err := codexAppCommandOutput(ctx, "/bin/ps", "-axww", "-o", "uid=,pid=,comm=")
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		processUID, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
+		pid, image, _ := strings.Cut(strings.TrimSpace(rest), " ")
+		if processUID != owner {
+			continue
+		}
+
+		image = strings.TrimSpace(image)
+		name := path.Base(image)
+		if name != codexDesktopMacCurrentExecutableName && name != codexDesktopMacLegacyExecutableName {
+			continue
+		}
+		binDir := path.Dir(image)
+		contents := path.Dir(binDir)
+		bundle := path.Dir(contents)
+		if !path.IsAbs(image) || path.Base(binDir) != "MacOS" || path.Base(contents) != "Contents" ||
+			path.Ext(bundle) != ".app" {
+			continue
+		}
+		if verifyCodexDesktopAppMacOpenAIIdentity(ctx, bundle) == nil {
+			return "PID " + pid + ", " + image, nil
+		}
+	}
+	return "", ctx.Err()
 }
 
 func recoverCodexDesktopMacAppBackup(ctx context.Context, installDir string, appPath string, log io.Writer) error {

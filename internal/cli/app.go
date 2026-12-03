@@ -85,6 +85,7 @@ type codexDesktopAppOptions struct {
 	// the desktop process. AppX activation cannot preserve that state.
 	RequiresDirectLaunch bool
 	WaitForExit          bool
+	WindowsManagedRoot   string
 	RejectRunningMacApp  bool
 	ExecIdentity         *execIdentity
 	Log                  io.Writer
@@ -214,8 +215,7 @@ func runCodexApp(cmd *cobra.Command, root *rootOptions, opts codexAppOptions) er
 	if err != nil {
 		return err
 	}
-	launchOpts.RequiresDirectLaunch = strings.TrimSpace(opts.appPath) == "" &&
-		(useProxy || strings.TrimSpace(opts.codexDir) != "")
+	launchOpts.RequiresDirectLaunch = useProxy || launchOpts.RequiresDirectLaunch
 	if platform == codexDesktopPlatformWindows {
 		if err := preflightCodexWindowsAppElevation(ctx, launchOpts); err != nil {
 			return err
@@ -324,8 +324,10 @@ func codexDesktopAppLaunchOptions(
 		InstallHome:     paths.Home,
 		CodexHomeSource: sourceCodexHome,
 		ExtraEnv:        codexHomeEnv(codexHome),
-		ExecIdentity:    paths.ExecIdentity,
-		Log:             log,
+		RequiresDirectLaunch: platform == codexDesktopPlatformWindows &&
+			(strings.TrimSpace(codexDir) != "" || strings.HasPrefix(paths.CodexDirSource, "env:")),
+		ExecIdentity: paths.ExecIdentity,
+		Log:          log,
 	}, nil
 }
 
@@ -604,7 +606,7 @@ func launchCodexDesktopAppMac(ctx context.Context, opts codexDesktopAppOptions) 
 		return err
 	}
 	return withCodexDesktopMacLock(ctx, home, opts.ExecIdentity, func() error {
-		if err := rejectRunningCodexDesktopMacLaunch(ctx); err != nil {
+		if err := rejectRunningCodexDesktopMacLaunch(ctx, opts.ExecIdentity); err != nil {
 			return err
 		}
 		if err := cleanCodexDesktopMacStagingDirs(filepath.Join(home, "Applications")); err != nil {
@@ -621,6 +623,9 @@ func launchCodexDesktopAppMac(ctx context.Context, opts codexDesktopAppOptions) 
 		}
 		executable, err := codexDesktopMacExecutablePath(appPath)
 		if err != nil {
+			return err
+		}
+		if err := rejectRunningCodexDesktopMacLaunch(ctx, opts.ExecIdentity); err != nil {
 			return err
 		}
 		return startCodexDesktopProcess(ctx, executable, opts)
@@ -855,7 +860,7 @@ func installCodexDesktopAppMacVersion(ctx context.Context, opts codexDesktopAppO
 		}
 		hadExisting = true
 		if opts.RejectRunningMacApp {
-			if err := rejectRunningCodexDesktopMacApp(ctx); err != nil {
+			if err := rejectRunningCodexDesktopMacApp(ctx, opts.ExecIdentity); err != nil {
 				return "", "", false, err
 			}
 		}
@@ -865,7 +870,7 @@ func installCodexDesktopAppMacVersion(ctx context.Context, opts codexDesktopAppO
 	} else if err != nil && !os.IsNotExist(err) {
 		return "", "", false, fmt.Errorf("inspect existing Codex desktop app: %w", err)
 	} else if opts.RejectRunningMacApp {
-		if err := rejectRunningCodexDesktopMacApp(ctx); err != nil {
+		if err := rejectRunningCodexDesktopMacApp(ctx, opts.ExecIdentity); err != nil {
 			return "", "", false, err
 		}
 	}
@@ -1037,25 +1042,29 @@ func codexDesktopMacExecutableNames(appPath string) []string {
 }
 
 func launchCodexDesktopAppWindows(ctx context.Context, opts codexDesktopAppOptions) error {
+	if err := ensureWindowsDesktopProxyReachable(ctx, opts); err != nil {
+		return err
+	}
+	if root := strings.TrimSpace(os.Getenv("CXP_WINDOWS_MANAGED_ROOT")); root != "" {
+		var err error
+		opts.WindowsManagedRoot, err = codexWindowsManagedPathForLaunch(filepath.Clean(root))
+		if err != nil {
+			return err
+		}
+	}
 	backend := strings.ToLower(strings.TrimSpace(os.Getenv("CXP_WINDOWS_APP_BACKEND")))
 	if !codexWindowsAppUsesManagedBackend(opts) {
 		return launchCodexDesktopAppWindowsLegacy(ctx, opts, true, !opts.RequiresDirectLaunch)
 	}
 
-	managedState, managedErr := launchCodexDesktopAppWindowsManaged(ctx, opts)
-	if managedErr == nil && managedState == codexWindowsManagedLaunchReady {
-		return nil
+	attempted, managedErr := launchCodexDesktopAppWindowsManaged(ctx, opts)
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	if managedState == codexWindowsManagedLaunchStartedUncertain || managedState == codexWindowsManagedLaunchNoFallback || backend == "managed-only" {
-		if managedErr == nil {
-			managedErr = errors.New("managed ChatGPT launch state is uncertain")
-		}
+	if attempted || backend == "managed-only" {
 		return managedErr
 	}
 
-	if managedErr == nil {
-		managedErr = errors.New("managed ChatGPT launch did not start a process")
-	}
 	codexAppWarn(opts.Log, "managed Windows ChatGPT launch unavailable; attempting legacy launcher once: %v", managedErr)
 	legacyErr := launchCodexDesktopAppWindowsLegacy(ctx, opts, false, false)
 	if legacyErr != nil {
@@ -1104,10 +1113,11 @@ func codexDesktopWindowsInstallAndLaunchScriptWithPolicy(opts codexDesktopAppOpt
 	if allowAppXFallback {
 		allowAppX = "$allowAppXFallback = $true"
 	}
-	return strings.Join([]string{
+	body := strings.Join([]string{
 		"$ErrorActionPreference = 'Stop'",
 		codexDesktopWindowsRuntimeMarkerCleanupPowerShell(),
 		envAssignments,
+		codexDesktopWindowsNoProxyCleanupPowerShell(opts),
 		appArgs,
 		waitForExit,
 		"$appPath = " + appPath,
@@ -1136,7 +1146,14 @@ func codexDesktopWindowsInstallAndLaunchScriptWithPolicy(opts codexDesktopAppOpt
 		"$aumid = $pkg.PackageFamilyName + '!' + $app[0].Id",
 		"Write-Warning 'Falling back to AppX activation; CODEX_HOME/proxy environment may not be inherited by the desktop app. If ChatGPT auth or proxy support is required, pass --app-path only for an unpackaged ChatGPT.exe or Codex.exe that Windows can execute directly.'",
 		"Start-Process -FilePath ('shell:AppsFolder\\' + $aumid) -WorkingDirectory $cwd | Out-Null",
+		// Shell activation only queues the request. Keep the launch mutex until
+		// Windows reports the expected package process or the request times out.
+		"if ($app[0].Executable) { $exeCandidates += Join-Path $pkg.InstallLocation ([string]$app[0].Executable) }",
+		"$activationDeadline = [DateTime]::UtcNow.AddSeconds(15)",
+		"do { if (Get-CXPWindowsSessionProcesses | Where-Object { $_.ExecutablePath -and $exeCandidates -contains $_.ExecutablePath } | Select-Object -First 1) { return }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $activationDeadline)",
+		"throw 'Codex AppX activation was requested, but the desktop process did not appear'",
 	}, "; ")
+	return codexWindowsDesktopGuardedScript(opts.WindowsManagedRoot, opts.AppPath, body)
 }
 
 // Runtime markers select the helper's private runtime and are meaningful only

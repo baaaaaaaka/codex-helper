@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,15 +36,14 @@ const (
 var appGatewayProbeHostNetwork = stack.ProbeHostNetwork
 
 // These seams keep migration tests in-process and deterministic. Production
-// defaults are the real state-directory resolver, process discovery, service
+// defaults are the real state-directory resolver, service
 // installer and detached daemon launcher; tests must never start a source CXP
 // process on the development host.
 var (
-	appGatewayRegistryDirFn             = appGatewayRegistryDir
-	appGatewayDiscoverDesktopProxyPorts = discoverDesktopProxyPorts
-	appGatewayEnsureServiceFn           = ensureAppGatewayService
-	appGatewayStartDetachedFn           = startAppGatewayDetached
-	appGatewayWaitFn                    = waitForAppGateway
+	appGatewayRegistryDirFn   = appGatewayRegistryDir
+	appGatewayEnsureServiceFn = ensureAppGatewayService
+	appGatewayStartDetachedFn = startAppGatewayDetached
+	appGatewayWaitFn          = waitForAppGateway
 )
 
 // appGatewayTicker is the small clock seam used by the daemon tests. The
@@ -289,8 +289,6 @@ func ensureCodexAppGatewayURLLocked(ctx context.Context, store *config.Store, pr
 	// new registration so a later daemon exit can be adopted without a random
 	// client-visible port change.
 	var legacyPort int
-	var discoveredLegacyOwner string
-	var occupiedDesktopPort int
 	instanceConfig := config.Config{Profiles: []config.Profile{profile}, Instances: legacyInstances}
 	for _, inst := range legacyInstances {
 		if inst.ProfileID != profile.ID || inst.Kind == config.InstanceKindModelAdapter || inst.HTTPPort <= 0 {
@@ -302,60 +300,12 @@ func ensureCodexAppGatewayURLLocked(ctx context.Context, store *config.Store, pr
 			break
 		}
 	}
-	if legacyPort == 0 {
-		if ports, discoverErr := appGatewayDiscoverDesktopProxyPorts(ctx); discoverErr == nil {
-			if len(ports) > 1 {
-				return "", fmt.Errorf("ChatGPT/Codex exposes multiple proxy ports %v and no profile mapping is available; refusing an ambiguous migration", ports)
-			}
-			for _, port := range ports {
-				// The old config entry may already have been pruned. A health
-				// response on a port explicitly referenced by ChatGPT is enough to
-				// identify the current local proxy and preserve that port; it is
-				// intentionally checked before PortAvailable because the old daemon
-				// is expected to be listening during an upgrade.
-				if health, probeErr := appgateway.Probe(ctx, port, 500*time.Millisecond); probeErr == nil {
-					legacyPort = port
-					discoveredLegacyOwner = health.InstanceID
-					break
-				}
-				if appgateway.PortAvailable(port) {
-					legacyPort = port
-					break
-				}
-				if occupiedDesktopPort == 0 {
-					occupiedDesktopPort = port
-				}
-			}
-		}
-	}
-	if legacyPort == 0 && occupiedDesktopPort > 0 {
-		return "", fmt.Errorf("ChatGPT references occupied proxy port %d but no CXP health identity was returned; refusing to allocate a replacement port", occupiedDesktopPort)
-	}
 	reg, err := registry.EnsureWithPort(ctx, profile.ID, fingerprint, legacyPort)
 	if err != nil {
 		return "", err
 	}
 	recordAppGatewayEvent(registry, reg, "registration-ensured", "cxp app requested the stable gateway")
-	if discoveredLegacyOwner != "" && discoveredLegacyOwner != reg.ID {
-		// This is the upgrade case in which config.json no longer contains the
-		// old instance, but the running desktop process still points at its
-		// listener. Install exactly one waiter for the same port and keep the
-		// current ChatGPT process untouched until the old owner exits.
-		reg.ReplacedInstanceID = discoveredLegacyOwner
-		_ = registry.Save(reg)
-		if installed, serviceErr := appGatewayEnsureServiceFn(ctx, store, profile, reg, stateDir); installed {
-			if serviceErr != nil && log != nil {
-				_, _ = fmt.Fprintf(log, "warning: App Gateway service is active but its Start Menu launcher was not updated: %v\n", serviceErr)
-			}
-		} else {
-			if _, startErr := appGatewayStartDetachedFn(store, profile, registry, reg, stateDir, log); startErr != nil {
-				return "", fmt.Errorf("start legacy-port takeover watcher: %w", startErr)
-			}
-		}
-		recordAppGatewayEvent(registry, reg, "legacy-port-preserved", fmt.Sprintf("port=%d; discovered owner=%s", legacyPort, discoveredLegacyOwner))
-		return fmt.Sprintf("http://127.0.0.1:%d", legacyPort), nil
-	}
-	if legacyPort > 0 {
+	if legacyPort > 0 && legacyPort == reg.HTTPPort {
 		for _, inst := range legacyInstances {
 			if inst.ProfileID != profile.ID || inst.Kind == config.InstanceKindModelAdapter || inst.HTTPPort != legacyPort {
 				continue
@@ -392,7 +342,7 @@ func ensureCodexAppGatewayURLLocked(ctx context.Context, store *config.Store, pr
 		warnIfAppGatewayPending(log, health)
 		if health.InstanceID != reg.ID {
 			for _, inst := range legacyInstances {
-				if inst.ProfileID == profile.ID && inst.ID == health.InstanceID {
+				if inst.ProfileID == profile.ID && inst.Kind != config.InstanceKindModelAdapter && inst.HTTPPort == reg.HTTPPort && inst.ID == health.InstanceID {
 					reg.ReplacedInstanceID = inst.ID
 					_ = registry.Save(reg)
 					if log != nil {
@@ -407,23 +357,15 @@ func ensureCodexAppGatewayURLLocked(ctx context.Context, store *config.Store, pr
 		return fmt.Sprintf("http://127.0.0.1:%d", reg.HTTPPort), nil
 	}
 
-	// A healthy legacy daemon is left untouched. It cannot share its listener
-	// with the new Frontend; a later launch or daemon exit will complete the
-	// handoff. Returning its URL preserves a running ChatGPT session instead of
-	// forcing a visible restart during an upgrade.
-	for _, inst := range legacyInstances {
-		if inst.ProfileID != profile.ID || inst.Kind == config.InstanceKindModelAdapter || inst.HTTPPort <= 0 {
-			continue
-		}
-		hc := healthClientForProxyInstance(instanceConfig, inst, time.Second)
-		if err := hc.CheckHTTPProxyContext(ctx, inst.HTTPPort, inst.ID); err == nil {
-			reg.ReplacedInstanceID = inst.ID
-			_ = registry.Save(reg)
-			if log != nil {
-				_, _ = fmt.Fprintf(log, "using existing legacy proxy port %d until the desktop app next restarts; stable App Gateway migration is pending\n", inst.HTTPPort)
-			}
-			recordAppGatewayEvent(registry, reg, "legacy-port-preserved", fmt.Sprintf("port=%d", inst.HTTPPort))
-			return fmt.Sprintf("http://127.0.0.1:%d", inst.HTTPPort), nil
+	// Older versions could assign a pending registration using only an app's
+	// command line. If the old listener has gone away, require ownership evidence
+	// before starting a service on that port.
+	if reg.ReplacedInstanceID != "" && reg.LastReadyAt.IsZero() {
+		if !slices.ContainsFunc(legacyInstances, func(inst config.Instance) bool {
+			return inst.ProfileID == profile.ID && inst.Kind != config.InstanceKindModelAdapter &&
+				inst.HTTPPort == reg.HTTPPort && inst.ID == reg.ReplacedInstanceID
+		}) {
+			return "", fmt.Errorf("cannot verify the previous owner of App Gateway port %d for profile %q", reg.HTTPPort, profile.ID)
 		}
 	}
 

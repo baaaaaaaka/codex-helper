@@ -120,7 +120,7 @@ func TestUpgradeCodexDesktopAppMacRefusesRunningAppBeforeDownload(t *testing.T) 
 		codexAppMacProcessRunningFn = prevProcessCheck
 		codexAppDownloadPackageFn = prevDownload
 	})
-	codexAppMacProcessRunningFn = func(context.Context) (bool, error) { return true, nil }
+	codexAppMacProcessRunningFn = func(context.Context, *execIdentity) (string, error) { return "fixture", nil }
 	codexAppDownloadPackageFn = func(context.Context, codexAppDownloadOptions) error {
 		t.Fatal("upgrade must reject running app before downloading")
 		return nil
@@ -129,6 +129,40 @@ func TestUpgradeCodexDesktopAppMacRefusesRunningAppBeforeDownload(t *testing.T) 
 	_, _, err := upgradeCodexDesktopAppMac(context.Background(), codexDesktopAppOptions{InstallHome: t.TempDir(), Log: io.Discard})
 	if err == nil || !strings.Contains(err.Error(), "quit every desktop app instance") {
 		t.Fatalf("running app error = %v", err)
+	}
+}
+
+func TestLaunchCodexDesktopAppMacDetectsOnlyTargetUserCodexBundles(t *testing.T) {
+	lockCLITestHooks(t)
+	previous := codexAppCommandOutput
+	t.Cleanup(func() { codexAppCommandOutput = previous })
+	var inspected []string
+	codexAppCommandOutput = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch name {
+		case "/bin/ps":
+			return []byte("  502  10 /Applications/Other User.app/Contents/MacOS/ChatGPT\n" +
+				"  501  11 /usr/local/bin/codex\n" +
+				"  501  12 /opt/local/Codex\n" +
+				"  501  13 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT\n" +
+				"  501  14 /Users/example/My Apps/Renamed.app/Contents/MacOS/Codex\n"), nil
+		case "codesign":
+			bundle := args[len(args)-1]
+			inspected = append(inspected, bundle)
+			if bundle == "/Applications/ChatGPT.app" {
+				return []byte("Identifier=com.openai.chat\nTeamIdentifier=2DC432GLL2\n"), nil
+			}
+			return []byte("Identifier=com.openai.codex\nTeamIdentifier=2DC432GLL2\n"), nil
+		default:
+			t.Fatalf("unexpected command %s", name)
+			return nil, nil
+		}
+	}
+	process, err := codexDesktopMacAppProcessRunning(context.Background(), &execIdentity{UID: 501})
+	if err != nil || process != "PID 14, /Users/example/My Apps/Renamed.app/Contents/MacOS/Codex" {
+		t.Fatalf("running process = %q, %v", process, err)
+	}
+	if len(inspected) != 2 {
+		t.Fatalf("unexpected process candidates: %v", inspected)
 	}
 }
 
@@ -141,7 +175,7 @@ func TestLaunchCodexDesktopAppMacRejectsRunningDuplicateBeforeEnsure(t *testing.
 		codexAppMacProcessRunningFn = prevProcessCheck
 		codexAppDownloadPackageFn = prevDownload
 	})
-	codexAppMacProcessRunningFn = func(context.Context) (bool, error) { return true, nil }
+	codexAppMacProcessRunningFn = func(context.Context, *execIdentity) (string, error) { return "fixture", nil }
 	codexAppDownloadPackageFn = func(context.Context, codexAppDownloadOptions) error {
 		t.Fatal("launch must refuse an existing instance before installing an app")
 		return nil
@@ -181,9 +215,9 @@ func TestUpgradeCodexDesktopAppMacUpdatesCurrentUserBundleInPlace(t *testing.T) 
 	writeFakeChatGPTMacApp(t, systemApp, "system")
 
 	var processChecks int
-	codexAppMacProcessRunningFn = func(context.Context) (bool, error) {
+	codexAppMacProcessRunningFn = func(context.Context, *execIdentity) (string, error) {
 		processChecks++
-		return false, nil
+		return "", nil
 	}
 	codexAppMacInstallURL = func() string { return codexDesktopMacAppleSiliconDownloadURL }
 	codexAppDownloadPackageFn = func(_ context.Context, opts codexAppDownloadOptions) error {

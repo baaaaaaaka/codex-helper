@@ -399,8 +399,12 @@ Windows, proxy launches use a cxp-managed unpacked copy of the
 official signed x64 ChatGPT MSIX under `%LOCALAPPDATA%\cxp\apps\chatgpt`,
 so `CODEX_HOME`, proxy environment variables, and Chromium's
 `--proxy-server` argument reach the process without changing the system proxy.
-Ordinary direct Windows launches keep the existing Store/AppX path. WSL
-launches the Windows desktop app. Linux outside WSL has no official Codex
+Ordinary direct Windows launches keep the existing Store/AppX path. A custom
+`CODEX_HOME` or `CODEX_DIR` requires a desktop process that inherits that setting.
+Both Windows launchers check for a running Codex desktop executable in the
+current Windows session. A separate Codex CLI can keep running. WSL launches
+the Windows desktop app. For proxy launches, CXP checks that Windows reaches the
+same proxy listener as WSL before starting the app. Linux outside WSL has no official Codex
 desktop app, so the command exits with an unsupported-platform message there.
 OpenAI now exposes Codex from the unified ChatGPT desktop app. Current macOS
 packages use `ChatGPT.app` with a `ChatGPT` executable, while older packages use
@@ -431,12 +435,10 @@ change the Microsoft Store installation.
 On macOS, `--upgrade-codex-app` uses only a verified OpenAI app in the current
 user's `~/Applications` (or installs one there); it never updates `/Applications`.
 It preserves that app's path, stages and verifies the new bundle before
-replacement, refuses to update while any ChatGPT or Codex process is running,
-and restores a verifiable previous bundle after an interrupted replacement.
-To avoid macOS forwarding a same-bundle launch to another copy, `cxp app` also
-refuses to launch while ChatGPT or Codex is already running. Quit every
-ChatGPT/Codex instance, including system-installed copies, and do not reopen one
-until the update finishes. CXP serializes its own app launches and updates, but
+replacement, and restores a verifiable previous bundle after an interrupted
+replacement. Both launch and update check for the signed Codex desktop app
+running as the target user, including system-installed copies. Keep those
+instances closed during an update. CXP serializes its own app launches and updates, but
 cannot lock Finder launches or OpenAI's updater; the updater's background file
 activity is not verified, so CXP is not guaranteed to be the only updater.
 On macOS the

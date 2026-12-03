@@ -18,9 +18,11 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/baaaaaaaka/codex-helper/internal/appgateway"
 	"github.com/baaaaaaaka/codex-helper/internal/proc"
 )
 
@@ -38,15 +40,6 @@ const (
 var (
 	codexWindowsManagedNow          = time.Now
 	codexWindowsManagedProcessAlive = proc.IsAlive
-)
-
-type codexWindowsManagedLaunchState uint8
-
-const (
-	codexWindowsManagedLaunchNotStarted codexWindowsManagedLaunchState = iota
-	codexWindowsManagedLaunchReady
-	codexWindowsManagedLaunchStartedUncertain
-	codexWindowsManagedLaunchNoFallback
 )
 
 type codexWindowsManagedInstallState struct {
@@ -137,86 +130,56 @@ func defaultCodexAppWindowsManagedRoot(ctx context.Context) (string, error) {
 	return filepath.Join(root, "cxp", "apps", "chatgpt"), nil
 }
 
-func launchCodexDesktopAppWindowsManaged(ctx context.Context, opts codexDesktopAppOptions) (codexWindowsManagedLaunchState, error) {
+func launchCodexDesktopAppWindowsManaged(ctx context.Context, opts codexDesktopAppOptions) (launchAttempted bool, err error) {
 	if codexAppGOOS() == "windows" && !strings.EqualFold(codexAppGOARCH(), codexWindowsManagedArch) && !strings.EqualFold(codexAppGOARCH(), "amd64") {
-		return codexWindowsManagedLaunchNotStarted, fmt.Errorf("managed Windows ChatGPT runtime supports x64 only; current architecture: %s", codexAppGOARCH())
+		return false, fmt.Errorf("managed Windows ChatGPT runtime supports x64 only; current architecture: %s", codexAppGOARCH())
 	}
 	if codexAppGOOS() != "windows" && !(codexAppGOOS() == "linux" && codexAppIsWSL()) {
-		return codexWindowsManagedLaunchNotStarted, errors.New("managed Windows ChatGPT runtime requires native Windows or WSL")
+		return false, errors.New("managed Windows ChatGPT runtime requires native Windows or WSL")
 	}
 	if err := ctx.Err(); err != nil {
-		return codexWindowsManagedLaunchNoFallback, err
-	}
-
-	if err := ensureWindowsManagedProxyReachable(ctx, opts); err != nil {
-		if ctx.Err() != nil {
-			return codexWindowsManagedLaunchNoFallback, ctx.Err()
-		}
-		return codexWindowsManagedLaunchNotStarted, err
+		return false, err
 	}
 
 	root, err := codexAppWindowsManagedRootFn(ctx)
 	if err != nil {
-		if ctx.Err() != nil {
-			return codexWindowsManagedLaunchNoFallback, ctx.Err()
-		}
-		return codexWindowsManagedLaunchNotStarted, err
+		return false, err
 	}
 	if _, err := codexAppLookPath(teamsServicePowerShellExecutable()); err != nil {
-		if ctx.Err() != nil {
-			return codexWindowsManagedLaunchNoFallback, ctx.Err()
-		}
-		return codexWindowsManagedLaunchNotStarted, fmt.Errorf("PowerShell is required for managed Windows ChatGPT launch: %w", err)
-	}
-	if err := checkWindowsManagedProcessConflict(ctx); err != nil {
-		if ctx.Err() != nil {
-			return codexWindowsManagedLaunchNoFallback, ctx.Err()
-		}
-		if strings.Contains(err.Error(), "CXP_MANAGED_CONFLICT") {
-			return codexWindowsManagedLaunchNoFallback, err
-		}
-		return codexWindowsManagedLaunchNotStarted, err
+		return false, fmt.Errorf("PowerShell is required for managed Windows ChatGPT launch: %w", err)
 	}
 	install, err := ensureCodexWindowsManagedInstall(ctx, root, opts)
 	if err != nil {
-		if ctx.Err() != nil {
-			return codexWindowsManagedLaunchNoFallback, ctx.Err()
-		}
-		return codexWindowsManagedLaunchNotStarted, err
+		return false, err
 	}
 	exePath := filepath.Join(root, filepath.FromSlash(install.RuntimeRelative), "app", codexDesktopWindowsCurrentExecutable)
 	if _, err := os.Stat(exePath); err != nil {
-		if ctx.Err() != nil {
-			return codexWindowsManagedLaunchNoFallback, ctx.Err()
-		}
-		return codexWindowsManagedLaunchNotStarted, fmt.Errorf("managed ChatGPT executable is unavailable: %w", err)
+		return false, fmt.Errorf("managed ChatGPT executable is unavailable: %w", err)
 	}
 	launchExe, err := codexWindowsManagedPathForLaunch(exePath)
 	if err != nil {
-		if ctx.Err() != nil {
-			return codexWindowsManagedLaunchNoFallback, ctx.Err()
-		}
-		return codexWindowsManagedLaunchNotStarted, err
+		return false, err
 	}
+	launchRoot, err := codexWindowsManagedPathForLaunch(root)
+	if err != nil {
+		return false, err
+	}
+	opts.WindowsManagedRoot = launchRoot
 	script := codexDesktopWindowsManagedLaunchScript(opts, launchExe)
 	out, err := codexAppCommandOutput(ctx, teamsServicePowerShellExecutable(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
 	if err != nil {
-		text := string(out)
-		if strings.Contains(text, "CXP_MANAGED_CONFLICT") {
-			return codexWindowsManagedLaunchNoFallback, fmt.Errorf("managed ChatGPT launch refused because ChatGPT or Codex is already running: %w", err)
-		}
-		if strings.Contains(text, "CXP_MANAGED_PID=") || strings.Contains(text, "CXP_MANAGED_STARTED_UNCERTAIN") {
-			return codexWindowsManagedLaunchStartedUncertain, fmt.Errorf("managed ChatGPT launch may have started a process: %w", err)
-		}
-		if ctx.Err() != nil {
-			return codexWindowsManagedLaunchNoFallback, ctx.Err()
-		}
-		return codexWindowsManagedLaunchNotStarted, err
+		// Once the launch script runs, an error may occur after process creation.
+		// Only failures before this invocation can safely use another launcher.
+		return true, codexWindowsDesktopCommandError(out, err)
 	}
-	if strings.Contains(string(out), "CXP_MANAGED_PID=") {
-		return codexWindowsManagedLaunchReady, nil
+	for _, line := range strings.Split(string(out), "\n") {
+		if rawPID, found := strings.CutPrefix(strings.TrimSpace(line), "CXP_MANAGED_PID="); found {
+			if pid, err := strconv.Atoi(rawPID); err == nil && pid > 0 {
+				return true, nil
+			}
+		}
 	}
-	return codexWindowsManagedLaunchStartedUncertain, errors.New("managed ChatGPT launcher did not report a process id")
+	return true, errors.New("managed ChatGPT launcher did not confirm a process id")
 }
 
 func codexWindowsAppUsesManagedBackend(opts codexDesktopAppOptions) bool {
@@ -298,18 +261,6 @@ func ensureCodexWindowsAppWriteAllowed(action string) error {
 	elevated, err := codexAppTokenElevationFn()
 	if err != nil || elevated {
 		return windowsAppWriteDenied(action, elevated, err, nil)
-	}
-	return nil
-}
-
-func checkWindowsManagedProcessConflict(ctx context.Context) error {
-	script := "$existing = @(Get-Process -Name 'ChatGPT','Codex' -ErrorAction SilentlyContinue); if ($existing.Count -gt 0) { Write-Output 'CXP_MANAGED_CONFLICT'; throw 'ChatGPT or Codex is already running; quit it before launching with cxp proxy or a model profile' }"
-	out, err := codexAppCommandOutput(ctx, teamsServicePowerShellExecutable(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
-	if err != nil {
-		if strings.Contains(string(out), "CXP_MANAGED_CONFLICT") {
-			return fmt.Errorf("CXP_MANAGED_CONFLICT: ChatGPT or Codex is already running")
-		}
-		return fmt.Errorf("managed ChatGPT process preflight failed: %w", err)
 	}
 	return nil
 }
@@ -781,7 +732,7 @@ func codexWindowsManagedPathForLaunch(path string) (string, error) {
 	return path, nil
 }
 
-func ensureWindowsManagedProxyReachable(ctx context.Context, opts codexDesktopAppOptions) error {
+func ensureWindowsDesktopProxyReachable(ctx context.Context, opts codexDesktopAppOptions) error {
 	if strings.TrimSpace(opts.ProxyURL) == "" || !(codexAppGOOS() == "linux" && codexAppIsWSL()) {
 		return nil
 	}
@@ -789,11 +740,17 @@ func ensureWindowsManagedProxyReachable(ctx context.Context, opts codexDesktopAp
 	if err != nil {
 		return err
 	}
-	// A TCP connect alone is not sufficient: an unrelated listener on the
-	// selected port would otherwise make WSL launch a GUI that silently bypasses
-	// CXP. Probe the authenticated health JSON and a real CONNECT response from
-	// the Windows side before installing or launching the managed runtime.
-	script := codexAppAuthWindowsProxyReachabilityScript(host, port)
+	// Compare the actual listener identities on both sides of the WSL boundary.
+	// A reachable Windows proxy at the same port can belong to another profile.
+	proxyPort, err := strconv.Atoi(port)
+	if err != nil || proxyPort <= 0 || proxyPort > 65535 || host != "127.0.0.1" {
+		return fmt.Errorf("invalid WSL App Gateway address: %s", opts.ProxyURL)
+	}
+	localHealth, err := appgateway.Probe(ctx, proxyPort, time.Second)
+	if err != nil {
+		return fmt.Errorf("identify the App Gateway from WSL: %w", err)
+	}
+	script := codexAppAuthWindowsProxyReachabilityScript(host, port, localHealth.InstanceID)
 	if _, err := codexAppCommandOutput(ctx, teamsServicePowerShellExecutable(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script); err != nil {
 		return fmt.Errorf("check Windows reachability of CXP proxy %s:%s: %w", host, port, err)
 	}
@@ -809,13 +766,11 @@ func codexDesktopWindowsManagedLaunchScript(opts codexDesktopAppOptions, executa
 		"$ErrorActionPreference = 'Stop'",
 		codexDesktopWindowsRuntimeMarkerCleanupPowerShell(),
 		codexDesktopWindowsEnvPowerShell(opts),
-		codexDesktopWindowsManagedNoProxyCleanupPowerShell(opts),
+		codexDesktopWindowsNoProxyCleanupPowerShell(opts),
 		codexDesktopWindowsAppArgsPowerShell(opts),
 		waitForExit,
 		"$cwd = " + powershellSingleQuote(opts.Cwd),
 		"$exe = " + powershellSingleQuote(executable),
-		"$existing = @(Get-Process -Name 'ChatGPT','Codex' -ErrorAction SilentlyContinue)",
-		"if ($existing.Count -gt 0) { Write-Output 'CXP_MANAGED_CONFLICT'; throw 'ChatGPT or Codex is already running; quit it before launching with cxp proxy or a model profile' }",
 		"$start = @{ FilePath = $exe; WorkingDirectory = $cwd; PassThru = $true }",
 		"if ($codexArgs.Count -gt 0) { $start.ArgumentList = $codexArgs }",
 		"if ($codexWaitForExit) { $start.Wait = $true }",
@@ -825,9 +780,9 @@ func codexDesktopWindowsManagedLaunchScript(opts codexDesktopAppOptions, executa
 		"$processInfo = $null; for ($attempt = 0; $attempt -lt 10; $attempt++) { try { $candidate = Get-CXPManagedProcessInfo $process.Id; if ($null -ne $candidate -and -not [string]::IsNullOrWhiteSpace([string]$candidate.ExecutablePath) -and $null -ne $processStartUtc -and [Math]::Abs(($candidate.CreationDate.ToUniversalTime() - $processStartUtc).TotalSeconds) -le 2) { $processInfo = $candidate; break } } catch { }; Start-Sleep -Milliseconds 100 }",
 		"$confirmedProcessId = $process.Id; if (($null -eq $processInfo -or -not [String]::Equals([IO.Path]::GetFullPath([string]$processInfo.ExecutablePath), $expectedExePath, [StringComparison]::OrdinalIgnoreCase)) -and $process.HasExited -and $null -ne $processStartUtc) { try { $children = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Where-Object { $_.ParentProcessId -eq $process.Id -and -not [string]::IsNullOrWhiteSpace([string]$_.ExecutablePath) -and [IO.Path]::GetFullPath([string]$_.ExecutablePath) -ieq $expectedExePath -and $_.CreationDate.ToUniversalTime() -ge $processStartUtc }); if ($children.Count -gt 0) { $processInfo = $children[0]; $confirmedProcessId = [int]$processInfo.ProcessId } } catch { } }",
 		"$actualProcessPath = if ($null -ne $processInfo) { [string]$processInfo.ExecutablePath } else { '' }; if ([string]::IsNullOrWhiteSpace($actualProcessPath) -or -not [String]::Equals([IO.Path]::GetFullPath($actualProcessPath), $expectedExePath, [StringComparison]::OrdinalIgnoreCase)) { Write-Output 'CXP_MANAGED_STARTED_UNCERTAIN'; throw ('managed ChatGPT process path could not be verified: ' + $actualProcessPath) }",
-		"Write-Output ('CXP_MANAGED_PID=' + $confirmedProcessId)",
 		"Start-Sleep -Milliseconds 300",
 		"$confirmedProcess = $null; try { $confirmedProcess = Get-CXPManagedProcessInfo $confirmedProcessId } catch { }; if ($null -eq $confirmedProcess -or [string]::IsNullOrWhiteSpace([string]$confirmedProcess.ExecutablePath) -or -not [String]::Equals([IO.Path]::GetFullPath([string]$confirmedProcess.ExecutablePath), $expectedExePath, [StringComparison]::OrdinalIgnoreCase) -or $confirmedProcess.CreationDate -ne $processInfo.CreationDate) { Write-Output 'CXP_MANAGED_STARTED_UNCERTAIN'; throw 'managed ChatGPT process exited or changed identity immediately after launch' }",
+		"Write-Output ('CXP_MANAGED_PID=' + $confirmedProcessId)",
 	}
 	filtered := parts[:0]
 	for _, part := range parts {
@@ -835,15 +790,15 @@ func codexDesktopWindowsManagedLaunchScript(opts codexDesktopAppOptions, executa
 			filtered = append(filtered, part)
 		}
 	}
-	return strings.Join(filtered, "; ")
+	return codexWindowsDesktopGuardedScript(opts.WindowsManagedRoot, executable, strings.Join(filtered, "; "))
 }
 
 // NO_PROXY belongs to the parent shell and may contain a broad bypass list for
-// unrelated workloads. A managed ChatGPT launch must route its own traffic
+// unrelated workloads. A ChatGPT proxy launch must route its own traffic
 // through the selected CXP proxy, so clear both conventional spellings only in
 // the child-launch PowerShell boundary; the host/global environment is never
 // modified.
-func codexDesktopWindowsManagedNoProxyCleanupPowerShell(opts codexDesktopAppOptions) string {
+func codexDesktopWindowsNoProxyCleanupPowerShell(opts codexDesktopAppOptions) string {
 	if strings.TrimSpace(opts.ProxyURL) == "" {
 		return ""
 	}

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -398,132 +399,60 @@ func TestWindowsManagedAppManagedOnlyDoesNotFallback(t *testing.T) {
 	}
 }
 
-func TestWindowsManagedAppConflictDoesNotFallback(t *testing.T) {
+func TestWindowsManagedAppLaunchErrorsNeverFallback(t *testing.T) {
 	lockCLITestHooks(t)
 	forceCodexWindowsManagedX64(t)
-	root := t.TempDir()
-	exePath := filepath.Join(root, "versions", "v", "app", codexDesktopWindowsCurrentExecutable)
-	if err := os.MkdirAll(filepath.Dir(exePath), 0o700); err != nil {
-		t.Fatalf("create managed conflict runtime: %v", err)
-	}
-	if err := os.WriteFile(exePath, []byte("fake-exe"), 0o700); err != nil {
-		t.Fatalf("write managed conflict executable: %v", err)
-	}
-	exeHash, err := sha256File(exePath)
-	if err != nil {
-		t.Fatalf("hash managed conflict executable: %v", err)
-	}
-	if err := writeCodexWindowsManagedState(root, codexWindowsManagedInstallState{
-		PackageName:      codexDesktopWindowsPackageName,
-		Architecture:     codexWindowsManagedArch,
-		RuntimeRelative:  "versions/v",
-		ExecutableSHA256: exeHash,
-	}); err != nil {
-		t.Fatalf("write managed conflict state: %v", err)
-	}
-
-	prevRoot := codexAppWindowsManagedRootFn
-	prevLookPath := codexAppLookPath
-	prevOutput := codexAppCommandOutput
-	prevRun := codexAppRunCommand
-	prevGOOS := codexAppGOOS
-	prevWSL := codexAppIsWSL
-	t.Cleanup(func() {
-		codexAppWindowsManagedRootFn = prevRoot
-		codexAppLookPath = prevLookPath
-		codexAppCommandOutput = prevOutput
-		codexAppRunCommand = prevRun
-		codexAppGOOS = prevGOOS
-		codexAppIsWSL = prevWSL
-	})
-	codexAppWindowsManagedRootFn = func(context.Context) (string, error) { return root, nil }
-	codexAppLookPath = func(name string) (string, error) { return name, nil }
-	codexAppGOOS = func() string { return "windows" }
-	codexAppIsWSL = func() bool { return false }
-	codexAppCommandOutput = func(context.Context, string, ...string) ([]byte, error) {
-		return []byte("CXP_MANAGED_CONFLICT"), errors.New("already running")
-	}
-	codexAppRunCommand = func(context.Context, io.Writer, string, ...string) error {
-		t.Fatal("managed conflict must not invoke legacy fallback")
-		return nil
-	}
 	t.Setenv("CXP_WINDOWS_APP_BACKEND", "auto")
-
-	err = launchCodexDesktopAppWindows(context.Background(), codexDesktopAppOptions{
-		Cwd:                  `C:\Users\Alice`,
-		ProxyURL:             "http://127.0.0.1:23123",
-		RequiresDirectLaunch: true,
-	})
-	if err == nil || !strings.Contains(err.Error(), "already running") {
-		t.Fatalf("managed conflict error = %v", err)
-	}
-}
-
-func TestWindowsManagedAppStartedUncertainDoesNotFallback(t *testing.T) {
-	lockCLITestHooks(t)
-	forceCodexWindowsManagedX64(t)
+	t.Setenv("CXP_WINDOWS_MANAGED_ROOT", "")
 	root := t.TempDir()
 	exePath := filepath.Join(root, "versions", "cached", "app", codexDesktopWindowsCurrentExecutable)
 	if err := os.MkdirAll(filepath.Dir(exePath), 0o700); err != nil {
-		t.Fatalf("create managed uncertain runtime: %v", err)
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(exePath, []byte("fake-exe"), 0o700); err != nil {
-		t.Fatalf("write managed uncertain executable: %v", err)
+	if err := os.WriteFile(exePath, []byte("fixture"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	exeHash, err := sha256File(exePath)
 	if err != nil {
-		t.Fatalf("hash managed uncertain executable: %v", err)
+		t.Fatal(err)
 	}
 	if err := writeCodexWindowsManagedState(root, codexWindowsManagedInstallState{
 		PackageName:      codexDesktopWindowsPackageName,
-		PackageVersion:   "26.721.4979.0",
+		PackageVersion:   "26.803.5235.0",
 		Architecture:     codexWindowsManagedArch,
 		Publisher:        "CN=TestPublisher",
 		PackageSHA256:    strings.Repeat("a", sha256.Size*2),
-		ExecutableSHA256: exeHash,
 		RuntimeRelative:  "versions/cached",
+		ExecutableSHA256: exeHash,
 	}); err != nil {
-		t.Fatalf("write managed uncertain state: %v", err)
+		t.Fatal(err)
 	}
 
-	prevRoot := codexAppWindowsManagedRootFn
-	prevLookPath := codexAppLookPath
-	prevOutput := codexAppCommandOutput
-	prevRun := codexAppRunCommand
-	prevGOOS := codexAppGOOS
-	prevWSL := codexAppIsWSL
+	oldRoot, oldLookPath := codexAppWindowsManagedRootFn, codexAppLookPath
+	oldOutput, oldRun, oldOS := codexAppCommandOutput, codexAppRunCommand, codexAppGOOS
 	t.Cleanup(func() {
-		codexAppWindowsManagedRootFn = prevRoot
-		codexAppLookPath = prevLookPath
-		codexAppCommandOutput = prevOutput
-		codexAppRunCommand = prevRun
-		codexAppGOOS = prevGOOS
-		codexAppIsWSL = prevWSL
+		codexAppWindowsManagedRootFn, codexAppLookPath = oldRoot, oldLookPath
+		codexAppCommandOutput, codexAppRunCommand, codexAppGOOS = oldOutput, oldRun, oldOS
 	})
 	codexAppWindowsManagedRootFn = func(context.Context) (string, error) { return root, nil }
 	codexAppLookPath = func(name string) (string, error) { return name, nil }
 	codexAppGOOS = func() string { return "windows" }
-	codexAppIsWSL = func() bool { return false }
-	codexAppCommandOutput = func(_ context.Context, _ string, args ...string) ([]byte, error) {
-		script := strings.Join(args, " ")
-		if strings.Contains(script, "CXP_MANAGED_STARTED_UNCERTAIN") {
-			return []byte("CXP_MANAGED_PID=4242\nCXP_MANAGED_STARTED_UNCERTAIN\n"), errors.New("managed process path mismatch")
-		}
-		return nil, nil
-	}
 	codexAppRunCommand = func(context.Context, io.Writer, string, ...string) error {
-		t.Fatal("uncertain managed launch must not invoke legacy fallback")
+		t.Fatal("failure after invoking the managed launch script must not invoke the legacy launcher")
 		return nil
 	}
-	t.Setenv("CXP_WINDOWS_APP_BACKEND", "auto")
-
-	err = launchCodexDesktopAppWindows(context.Background(), codexDesktopAppOptions{
-		Cwd:                  `C:\Users\Alice`,
-		ProxyURL:             "http://127.0.0.1:23123",
-		RequiresDirectLaunch: true,
-	})
-	if err == nil || !strings.Contains(err.Error(), "may have started") {
-		t.Fatalf("uncertain managed launch error = %v", err)
+	for _, output := range []string{"", "CXP_MANAGED_CONFLICT: existing PID 4242", "CXP_MANAGED_STARTED_UNCERTAIN"} {
+		t.Run(output, func(t *testing.T) {
+			codexAppCommandOutput = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if script := args[len(args)-1]; !strings.Contains(script, "Start-Process @start") {
+					t.Fatalf("expected one guarded launch script, got %q", script)
+				}
+				return []byte(output), errors.New("launch failed")
+			}
+			if err := launchCodexDesktopAppWindows(context.Background(), codexDesktopAppOptions{RequiresDirectLaunch: true}); err == nil {
+				t.Fatal("launch failure was ignored")
+			}
+		})
 	}
 }
 
@@ -664,33 +593,52 @@ func TestWindowsManagedAppCancelledStartupNeverFallsBack(t *testing.T) {
 	}
 }
 
-func TestWindowsManagedAppHealthCancellationNeverFallsBack(t *testing.T) {
+func TestWindowsManagedAppWSLProxyFailureNeverFallsBack(t *testing.T) {
 	lockCLITestHooks(t)
-	prevOutput := codexAppCommandOutput
-	prevRun := codexAppRunCommand
-	prevGOOS := codexAppGOOS
-	prevWSL := codexAppIsWSL
+	oldOutput, oldRun, oldOS, oldWSL := codexAppCommandOutput, codexAppRunCommand, codexAppGOOS, codexAppIsWSL
 	t.Cleanup(func() {
-		codexAppCommandOutput = prevOutput
-		codexAppRunCommand = prevRun
-		codexAppGOOS = prevGOOS
-		codexAppIsWSL = prevWSL
+		codexAppCommandOutput, codexAppRunCommand = oldOutput, oldRun
+		codexAppGOOS, codexAppIsWSL = oldOS, oldWSL
 	})
 	codexAppGOOS = func() string { return "linux" }
 	codexAppIsWSL = func() bool { return true }
-	ctx, cancel := context.WithCancel(context.Background())
-	codexAppCommandOutput = func(context.Context, string, ...string) ([]byte, error) {
-		cancel()
-		return nil, context.Canceled
+	server, port := startAppGatewayHealthServer(t, "wsl-gateway", false)
+	t.Cleanup(server.Close)
+	opts := codexDesktopAppOptions{ProxyURL: fmt.Sprintf("http://127.0.0.1:%d", port), RequiresDirectLaunch: true}
+	failure := errors.New("Windows-side proxy unavailable")
+	codexAppCommandOutput = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if script := args[len(args)-1]; !strings.Contains(script, "'wsl-gateway'") {
+			t.Fatalf("Windows probe did not require the WSL instance ID")
+		}
+		return nil, failure
 	}
 	codexAppRunCommand = func(context.Context, io.Writer, string, ...string) error {
-		t.Fatal("health cancellation must not invoke legacy fallback")
+		t.Fatal("proxy failure must stop both Windows launchers")
 		return nil
 	}
+	for _, backend := range []string{"auto", "legacy"} {
+		t.Setenv("CXP_WINDOWS_APP_BACKEND", backend)
+		if err := launchCodexDesktopAppWindows(context.Background(), opts); !errors.Is(err, failure) {
+			t.Fatalf("%s backend error = %v, want %v", backend, err, failure)
+		}
+	}
+}
+
+func TestWindowsManagedAppCustomHomeRequiresDirectLaunch(t *testing.T) {
+	lockCLITestHooks(t)
 	t.Setenv("CXP_WINDOWS_APP_BACKEND", "auto")
-	err := launchCodexDesktopAppWindows(ctx, codexDesktopAppOptions{ProxyURL: "http://127.0.0.1:23123", RequiresDirectLaunch: true})
-	if err == nil || !errors.Is(err, context.Canceled) {
-		t.Fatalf("health cancellation error = %v, want context.Canceled", err)
+	t.Setenv("CODEX_DIR", "")
+	t.Setenv("CODEX_HOME", t.TempDir())
+
+	opts, err := codexDesktopAppLaunchOptions(nil, "", t.TempDir(), codexDesktopPlatformWindows, "", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !opts.RequiresDirectLaunch || !codexWindowsAppUsesManagedBackend(opts) {
+		t.Fatal("custom CODEX_HOME must use a launcher that inherits the selected directory")
+	}
+	if script := codexDesktopWindowsInstallAndLaunchScript(opts); !strings.Contains(script, "$allowAppXFallback = $false") {
+		t.Fatal("legacy fallback must preserve the requirement to inherit the selected directory")
 	}
 }
 
@@ -796,10 +744,12 @@ func TestWindowsManagedAppWSLProxyPreflightRequiresHealthAndConnect(t *testing.T
 		script = args[len(args)-1]
 		return nil, nil
 	}
-	if err := ensureWindowsManagedProxyReachable(context.Background(), codexDesktopAppOptions{ProxyURL: "http://127.0.0.1:23123"}); err != nil {
+	server, port := startAppGatewayHealthServer(t, "wsl-gateway", true)
+	t.Cleanup(server.Close)
+	if err := ensureWindowsDesktopProxyReachable(context.Background(), codexDesktopAppOptions{ProxyURL: fmt.Sprintf("http://127.0.0.1:%d", port)}); err != nil {
 		t.Fatalf("WSL proxy preflight: %v", err)
 	}
-	for _, want := range []string{"Invoke-RestMethod", "/_codex_proxy/health", "$connectTarget = '127.0.0.1:1'", "'CONNECT ' + $connectTarget", "ReadTimeout = 2000"} {
+	for _, want := range []string{"System.Net.Http.HttpClient", "/_codex_proxy/health", "$connectTarget = '127.0.0.1:1'", "'CONNECT ' + $connectTarget", "ReadTimeout = 2000"} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("WSL proxy preflight script missing %q:\n%s", want, script)
 		}
@@ -816,7 +766,7 @@ func TestWindowsManagedAppWSLProxyPreflightRejectsMalformedURL(t *testing.T) {
 	})
 	codexAppGOOS = func() string { return "linux" }
 	codexAppIsWSL = func() bool { return true }
-	if err := ensureWindowsManagedProxyReachable(context.Background(), codexDesktopAppOptions{ProxyURL: "not-a-proxy"}); err == nil {
+	if err := ensureWindowsDesktopProxyReachable(context.Background(), codexDesktopAppOptions{ProxyURL: "not-a-proxy"}); err == nil {
 		t.Fatal("malformed WSL proxy URL was accepted")
 	}
 }
@@ -1124,7 +1074,7 @@ func TestWindowsManagedAppLaunchScriptPassesProxyAndIsolatedHome(t *testing.T) {
 		"$env:CODEX_HOME = 'C:\\Users\\Alice\\.codex-profile'",
 		"$env:NO_PROXY = ''",
 		"$env:no_proxy = ''",
-		"Get-Process -Name 'ChatGPT','Codex'",
+		"$desktopNames = @('ChatGPT.exe', 'Codex.exe')",
 		"Start-Process @start",
 		"Get-CimInstance -ClassName Win32_Process",
 		"$processInfo.ExecutablePath",
