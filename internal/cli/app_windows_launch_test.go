@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/baaaaaaaka/codex-helper/internal/helperpath"
 )
 
 func TestWindowsManagedAppLaunchGuardProcessIdentity(t *testing.T) {
@@ -89,7 +91,7 @@ func TestWindowsManagedAppLaunchGuardAllowsRunningCLI(t *testing.T) {
 
 	fixtureDir := t.TempDir()
 	cli := filepath.Join(fixtureDir, "codex.exe")
-	self, err := os.Executable()
+	self, err := helperpath.RawExecutable()
 	if err != nil {
 		t.Fatal(err)
 	}
