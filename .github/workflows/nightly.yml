@@ -32,13 +32,15 @@ jobs:
         # benchmarks. Plain `go test -run` subsets of the full suite are not
         # repeated here.
         include:
-          - os: ubuntu-latest
+          # The 26.04 hosted image is missing Ubuntu apt sources needed by
+          # shell setup and the real NFS smoke; use the supported 24.04 image.
+          - os: ubuntu-24.04
             shard: platform-integration
           - os: macos-latest
             shard: platform-integration
           - os: windows-latest
             shard: platform-integration
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             shard: state-perf
           - os: ubuntu-latest
             shard: scripts
