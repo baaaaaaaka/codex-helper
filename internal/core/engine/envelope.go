@@ -29,7 +29,7 @@ import (
 const (
 	userMessageLead = "User message:"
 
-	teamsRequestSafety = "- The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them."
+	teamsRequestSafety = "- The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else."
 	teamsSteerSafety   = "- The `User message` section above updates the active task. Continue that task with this input unless the user asks to stop or replace it. A question or status request does not cancel the active task. Requests from before the active task remain completed context. Use the current attachment instructions below for files you send to Teams."
 
 	// teamsSafety contains the shared rules from v0.1.20 with SPEC F-TRN-14's

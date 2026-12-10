@@ -539,6 +539,16 @@ func (a *Agent) Goal(ctx context.Context, convID int64, threadID, cwd string) (e
 	return g.Clone(), nil
 }
 
+// ClearGoal changes only the native goal, even on a cold server.
+func (a *Agent) ClearGoal(ctx context.Context, convID int64, threadID, cwd string) error {
+	lease, err := a.pool.Acquire(ctx, key(convID), a.serverConfig(cwd))
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	return lease.Server().GoalClear(ctx, threadID)
+}
+
 // ActivateGoal loads the thread and commits its settings before letting Codex
 // start autonomous work. Pause an existing goal first when its settings differ,
 // including on a cold server where loading an active goal could start a turn.

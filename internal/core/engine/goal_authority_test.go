@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,56 @@ import (
 	"github.com/baaaaaaaka/codex-helper/internal/core/store"
 	"github.com/baaaaaaaka/codex-helper/internal/core/transcript"
 )
+
+func TestGoalClearDoesNotReplayOrOvertakeNewGoal(t *testing.T) {
+	r, ga := goalRig(t)
+	work := r.newWork(t.TempDir())
+	id := convID(t, r, "s001")
+	r.ch.PostUser(work, "bind")
+	r.wait("bound", func() bool { return r.e.threadOf(id) != "" })
+	r.waitIdle(work)
+	thread := r.e.threadOf(id)
+	ga.gmu.Lock()
+	ga.goals[thread] = GoalState{Objective: "old goal", Status: GoalActive}
+	ga.selfTurn = true
+	ga.gmu.Unlock()
+
+	r.ch.PostUser(work, "helper goal CLEAR")
+	r.wait("goal cleared", func() bool { return len(r.own(work, "Goal cleared.")) == 1 })
+	if info := ga.Info(id, thread); info.Goal.State != (GoalState{}) || !info.SelfTurn {
+		t.Fatalf("clear left a goal or interrupted the native turn: %+v", info)
+	}
+	var prior store.GoalControl
+	if err := r.st.Read(func(tx *store.Tx) error {
+		var err error
+		prior, _, err = tx.GoalControl(id)
+		return err
+	}); err != nil || prior.Inbound == 0 {
+		t.Fatalf("missing clear watermark: %+v, %v", prior, err)
+	}
+	job := cmdJob{conv: id, inbound: prior.Inbound}
+	checkOldClear := func(objective string) {
+		t.Helper()
+		before := ga.callLog()
+		r.e.cmdGoal(t.Context(), job, r.e.conv(id), "clear")
+		if after := ga.callLog(); !slices.Equal(before, after) {
+			t.Fatalf("stale clear called Codex: before=%v after=%v", before, after)
+		}
+		if got := ga.Info(id, thread).Goal.Objective; got != objective {
+			t.Fatalf("goal = %q, want %q", got, objective)
+		}
+	}
+
+	// Simulate a clear replay after an interrupted reply and a new native goal.
+	ga.gmu.Lock()
+	ga.goals[thread] = GoalState{Objective: "goal set in Codex", Status: GoalActive}
+	ga.gmu.Unlock()
+	checkOldClear("goal set in Codex")
+
+	r.ch.PostUser(work, "helper goal new Teams goal")
+	r.wait("new goal set", func() bool { return len(r.own(work, "Goal set.")) == 1 })
+	checkOldClear("new Teams goal")
+}
 
 func TestGoalStopUnknownSnapshotWaitsForConfirmation(t *testing.T) {
 	r, ga := goalRig(t)

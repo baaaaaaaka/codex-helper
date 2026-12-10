@@ -18,6 +18,7 @@ import (
 //	helper goal <objective>  sets the goal and makes it active
 //	helper goal active       makes the goal active again
 //	helper goal pause        pauses it and stops the current turn
+//	helper goal clear        removes it without stopping the current turn
 //
 // An active goal makes Codex keep working on the thread by itself whenever
 // it is idle: those turns reach the chat through the mirror, like a local
@@ -31,7 +32,7 @@ const (
 	goalCallTimeout = 2 * time.Minute
 
 	textGoalUsage = "`helper goal` shows the goal of this chat's Codex thread; `helper goal <objective>` sets it and makes it active; " +
-		"`helper goal active` makes it active again; `helper goal pause` pauses it and stops the current turn."
+		"`helper goal active` makes it active again; `helper goal pause` pauses it and stops the current turn; `helper goal clear` removes it without stopping the current turn."
 	textGoalNoThread    = "This chat has no Codex thread yet. Send a first request, then set its goal."
 	textGoalUnsupported = "Goals are not available: this helper's Codex agent does not support them."
 	textGoalNone        = "No goal is set for this chat.\n\n" + textGoalUsage
@@ -39,18 +40,28 @@ const (
 	textCancelGoal      = "⏸️ The goal is paused too, so your next message does not start it again. `helper goal active` resumes it."
 )
 
-// goalArg is what `helper goal <arg>` asks for (change zero: show).
-func goalArg(arg string) GoalState {
+type goalAction uint8
+
+const (
+	goalShow goalAction = iota
+	goalActivate
+	goalPause
+	goalClear
+)
+
+func goalArg(arg string) (goalAction, string) {
 	arg = strings.TrimSpace(arg)
 	switch strings.ToLower(arg) {
 	case "":
-		return GoalState{}
+		return goalShow, ""
 	case "active", "activate", "resume":
-		return GoalState{Status: GoalActive}
+		return goalActivate, ""
 	case "pause", "paused":
-		return GoalState{Status: GoalPaused}
+		return goalPause, ""
+	case "clear":
+		return goalClear, ""
 	}
-	return GoalState{Objective: arg, Status: GoalActive}
+	return goalActivate, arg
 }
 
 func (e *Engine) cmdGoal(ctx context.Context, j cmdJob, cs *convState, arg string) {
@@ -66,28 +77,39 @@ func (e *Engine) cmdGoal(ctx context.Context, j cmdJob, cs *convState, arg strin
 		e.reply(j, textGoalNoThread, nil)
 		return
 	}
-	change := goalArg(arg)
-	if change.Status == GoalPaused {
+	action, objective := goalArg(arg)
+	if action == goalPause {
 		e.cmdCancel(ctx, j, cs, "running", true)
 		return
 	}
 	var th store.Thread
-	if change != (GoalState{}) {
+	if action != goalShow {
 		cs.goalMu.Lock()
 		defer cs.goalMu.Unlock()
-		superseded := false
+		var rejection string
 		err := e.update(func(tx *store.Tx) error {
 			cur, ok, err := tx.GoalControl(cs.id)
 			if err != nil {
 				return err
 			}
 			if ok && cur.Inbound > j.inbound {
-				superseded = true
+				rejection = "This goal change was superseded by a newer goal control or cancellation."
 				return nil
 			}
-			th, _, err = tx.Thread(cs.id)
+			if action == goalClear && ok && cur.Inbound == j.inbound {
+				// A restart can replay the inbound command after the RPC applied.
+				// Do not clear a goal that may have been set in Codex since then.
+				rejection = "The previous goal clear was not confirmed. Use `helper goal` to check, then send a new `helper goal clear` if needed."
+				return nil
+			}
+			var bound bool
+			th, bound, err = tx.Thread(cs.id)
 			if err != nil {
 				return err
+			}
+			if action == goalClear && (!bound || th.ThreadID != threadID) {
+				rejection = "The goal was not cleared because this chat's Codex thread changed. Check the current goal before trying again."
+				return nil
 			}
 			return tx.SetGoalControl(store.GoalControl{Conv: cs.id, Inbound: j.inbound, Thread: threadID, Cwd: cwd})
 		})
@@ -95,8 +117,8 @@ func (e *Engine) cmdGoal(ctx context.Context, j cmdJob, cs *convState, arg strin
 			e.reply(j, goalFailed(err), nil)
 			return
 		}
-		if superseded {
-			e.reply(j, "This goal change was superseded by a newer goal control or cancellation.", nil)
+		if rejection != "" {
+			e.reply(j, rejection, nil)
 			return
 		}
 	}
@@ -105,10 +127,13 @@ func (e *Engine) cmdGoal(ctx context.Context, j cmdJob, cs *convState, arg strin
 	var g GoalState
 	var err error
 	alreadyActive := false
-	if change == (GoalState{}) {
+	switch action {
+	case goalShow:
 		g, err = ga.Goal(cctx, cs.id, threadID, cwd)
-	} else {
-		if change.Objective == "" {
+	case goalClear:
+		err = ga.ClearGoal(cctx, cs.id, threadID, cwd)
+	case goalActivate:
+		if objective == "" {
 			cur, err := ga.Goal(cctx, cs.id, threadID, cwd)
 			if err != nil {
 				e.reply(j, goalFailed(err), nil)
@@ -116,14 +141,14 @@ func (e *Engine) cmdGoal(ctx context.Context, j cmdJob, cs *convState, arg strin
 			}
 			alreadyActive = cur.Status == GoalActive
 		}
-		g, err = ga.ActivateGoal(cctx, cs.id, threadID, cwd, change.Objective,
+		g, err = ga.ActivateGoal(cctx, cs.id, threadID, cwd, objective,
 			selector(firstNonEmpty(th.PendingModel, th.Model)), firstNonEmpty(th.PendingEffort, th.Effort))
 	}
 	if err != nil {
 		e.reply(j, goalFailed(err), nil)
 		return
 	}
-	if change != (GoalState{}) {
+	if action != goalShow {
 		superseded := false
 		x := e.update(func(tx *store.Tx) error {
 			cur, ok, x := tx.GoalControl(cs.id)
@@ -146,11 +171,14 @@ func (e *Engine) cmdGoal(ctx context.Context, j cmdJob, cs *convState, arg strin
 		}
 	}
 	switch {
+	case action == goalClear:
+		e.reply(j, "Goal cleared.", nil)
+		return
 	case g.Status == "":
 		e.reply(j, textGoalNone, nil)
-	case change == (GoalState{}):
+	case action == goalShow:
 		e.reply(j, goalText("", g), nil)
-	case change.Objective != "":
+	case objective != "":
 		e.reply(j, goalText("🎯 Goal set.", g)+"\n\n"+textGoalActiveHint, nil)
 	case alreadyActive:
 		e.reply(j, goalText("The goal is already active.", g)+"\n\n"+textGoalActiveHint, nil)
@@ -246,7 +274,7 @@ func (e *Engine) finishGoalStop(ctx context.Context, g store.GoalControl, live b
 			}
 			body, _ := stripCodexMention(in.Body)
 			cmd := parseWork(body)
-			if cmd.name == cmdGoalName && goalArg(cmd.arg).Status == GoalPaused {
+			if action, _ := goalArg(cmd.arg); cmd.name == cmdGoalName && action == goalPause {
 				text = goalText("⏸️ Goal paused.", GoalState{Status: GoalPaused, Objective: res.Objective}) +
 					"\n\nUse `helper goal active` to resume."
 			}

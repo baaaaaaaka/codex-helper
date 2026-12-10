@@ -81,6 +81,14 @@ func (g *goalAgent) Goal(_ context.Context, _ int64, threadID, _ string) (GoalSt
 	return g.goals[threadID], nil
 }
 
+func (g *goalAgent) ClearGoal(_ context.Context, _ int64, threadID, _ string) error {
+	g.gmu.Lock()
+	defer g.gmu.Unlock()
+	delete(g.goals, threadID)
+	g.calls = append(g.calls, "clear")
+	return nil
+}
+
 func (g *goalAgent) ActivateGoal(ctx context.Context, _ int64, threadID, _, objective, model, effort string) (GoalState, error) {
 	g.gmu.Lock()
 	hook := g.goalHook

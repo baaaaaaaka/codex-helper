@@ -499,7 +499,7 @@
    prompt| `helper park <session-number-or-id>` / `helper resume <session-number-or-id>` / `helper unpark <session-number-or-id>` - manually pause or resume polling for a Work chat
    prompt| `helper unpause` - resume auto-start after a pause (requests sent while paused are not run)
    prompt| `helper fork` - copy this session into a new Work chat
-   prompt| `helper goal` / `helper goal <objective>` / `helper goal active` / `helper goal pause` - show, set, resume or pause this chat's Codex goal (Codex keeps working on an active goal by itself; `helper cancel` pauses it)
+   prompt| `helper goal` / `helper goal <objective>` / `helper goal active` / `helper goal pause` / `helper goal clear` - show, set, resume, pause or remove this chat's Codex goal (Codex keeps working on an active goal by itself; `helper cancel` pauses it)
    prompt| `helper publish-history` or `!ph` - import a paused local Codex history backlog
    prompt| `helper publish-history full` - publish the complete local Codex history once to this chat
    prompt| `helper queue <prompt>` - enqueue a separate task; the prompt is kept as text, including helper commands
@@ -519,7 +519,7 @@
    prompt|
    prompt| Teams helper safety:
    prompt| - You are running inside a Codex turn launched by the Teams helper.
-   prompt| - The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them.
+   prompt| - The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.
    prompt| - Do not restart, reload, kill, replace, or background the Teams helper process, binary, or service from this turn.
    prompt| - If an installed helper needs to restart after an update or local repair, finish the answer and tell the user to send `helper restart now` in the Teams control chat.
    prompt| - If the helper needs a release update, tell the user to send `helper update now`, or `helper update prerelease` only when they asked for prereleases.
@@ -542,7 +542,7 @@
    prompt|
    prompt| Teams helper safety:
    prompt| - You are running inside a Codex turn launched by the Teams helper.
-   prompt| - The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them.
+   prompt| - The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.
    prompt| - Do not restart, reload, kill, replace, or background the Teams helper process, binary, or service from this turn.
    prompt| - If an installed helper needs to restart after an update or local repair, finish the answer and tell the user to send `helper restart now` in the Teams control chat.
    prompt| - If the helper needs a release update, tell the user to send `helper update now`, or `helper update prerelease` only when they asked for prereleases.
@@ -565,7 +565,7 @@
    prompt|
    prompt| Teams helper safety:
    prompt| - You are running inside a Codex turn launched by the Teams helper.
-   prompt| - The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them.
+   prompt| - The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.
    prompt| - Do not restart, reload, kill, replace, or background the Teams helper process, binary, or service from this turn.
    prompt| - If an installed helper needs to restart after an update or local repair, finish the answer and tell the user to send `helper restart now` in the Teams control chat.
    prompt| - If the helper needs a release update, tell the user to send `helper update now`, or `helper update prerelease` only when they asked for prereleases.

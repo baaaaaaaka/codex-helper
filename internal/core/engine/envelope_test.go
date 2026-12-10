@@ -30,6 +30,8 @@ func TestCodexInputMatchesV0120(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := strings.NewReplacer(
+		"- The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them.",
+		"- The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.",
 		"- Tell the user to send `helper reload now` only for source-checkout development reloads when a local `codex-helper` source tree is available.\n", "",
 		"- For cross-machine agent delegation,", "- Subagent requests use native Codex subagents. For cross-machine agent delegation,",
 		`{"version":1,"files":[{"path":"relative/path.ext","name":"display-name.ext"}]}`, `{"version":2,"files":[{"path":"relative/path.ext","name":"display-name.ext"}]}`,

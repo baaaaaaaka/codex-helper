@@ -11,7 +11,7 @@ import (
 )
 
 // CMD-GOAL (owner request 2026-11-07): `helper goal` shows, sets, resumes
-// and pauses the Codex goal of a Work chat's thread; while the goal is
+// pauses and clears the Codex goal of a Work chat's thread; while the goal is
 // active every Codex status and answer carries a "🎯 Active goal:" line,
 // and every answer a "🔧 Helper: model - …, effort - …, tier - …" line,
 // a divider separates the body and goal; both goal and model lines are
@@ -22,18 +22,22 @@ func TestGoalCommands(t *testing.T) {
 	harness.Parallel(t)
 	s := harness.NewScenario(t, "CMD-GOAL", harness.Options{
 		Guarantees: []string{"cmd-goal"},
-		Title:      "`helper goal [<objective>|active|pause]`; a divider separates message bodies from the active goal; `helper cancel` pauses the goal",
+		Title:      "Teams can set, resume, pause and clear a goal; clearing leaves the current turn running",
 		Budget:     180 * time.Second,
 	})
 	defer s.Finish()
 	run := s.Token("goalrun")
 	runPause := "E2E-CMDGOAL-goalpause"
+	runClear := "E2E-CMDGOAL-goalclear"
 	s.Codex.SetScript(func(c harness.CodexCall) harness.CodexBehavior {
 		if c.HasToken(run) {
 			return harness.CodexBehavior{Block: true, Commentary: "Working through the goal " + run, Answer: "LATE-ANSWER-SHOULD-NOT-APPEAR " + run}
 		}
 		if c.HasToken(runPause) {
 			return harness.CodexBehavior{Block: true, Answer: "LATE-ANSWER " + runPause}
+		}
+		if c.HasToken(runClear) {
+			return harness.CodexBehavior{Block: true, Answer: "Answer after clearing the goal " + runClear}
 		}
 		return harness.CodexBehavior{}
 	})
@@ -107,7 +111,6 @@ func TestGoalCommands(t *testing.T) {
 	})
 	// The interrupt must reach the fake app-server, beyond the earlier cancel.
 	s.Check("pause interrupts the currently running request", stopped, "Codex request canceled", fmt.Sprint(stopped))
-	s.Codex.ReleaseAll()
 	expect(s, work.ID, "helper goal active", "Goal active again.")
 	expect(s, work.ID, "helper model use gpt-5-mini low", "Codex applied these settings for the goal's next turn.", "gpt-5-mini")
 	expect(s, work.ID, "helper goal", "Goal status: active", "Goal: "+objective)
@@ -115,6 +118,19 @@ func TestGoalCommands(t *testing.T) {
 	s.Check("the goal survives the model switch on the same thread",
 		ok && c.ThreadID == thread && c.Model == "gpt-5-mini" && c.Effort == "low" && strings.Contains(answerText(s, work.ID, c), "Active goal: "+objective),
 		"same goal, gpt-5-mini/low", clip(answerText(s, work.ID, c), 300))
+
+	steps.MustPost(s, work.ID, "Finish this turn "+runClear)
+	s.WaitCodexCalls(runClear, 1, steps.AnswerTimeout)
+	expect(s, work.ID, "helper goal clear", "Goal cleared.")
+	expect(s, work.ID, "helper goal", "No goal is set for this chat.")
+	expect(s, work.ID, "helper goal clear", "Goal cleared.")
+	s.Codex.ReleaseAll()
+	_, answered := steps.WaitAnswered(s, work.ID, runClear, steps.AnswerTimeout)
+	calls := s.Codex.CallsWithToken(runClear)
+	s.Check("the turn finishes on the same thread without the cleared goal footer", answered &&
+		len(calls) == 1 && calls[0].ThreadID == thread &&
+		!strings.Contains(answerText(s, work.ID, calls[0]), objective),
+		"one answer without the cleared goal", fmt.Sprint(answered))
 	s.Settle(2*time.Second, 10*time.Second)
 	s.Check("the cancelled turn's answer never reaches the chat", len(s.SUTMessagesContaining(work.ID, "LATE-ANSWER")) == 0, "none",
 		fmt.Sprint(len(s.SUTMessagesContaining(work.ID, "LATE-ANSWER"))))

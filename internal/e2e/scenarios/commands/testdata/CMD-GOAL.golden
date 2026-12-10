@@ -1,4 +1,4 @@
-# CMD-GOAL: `helper goal [<objective>|active|pause]`; a divider separates message bodies from the active goal; `helper cancel` pauses the goal
+# CMD-GOAL: Teams can set, resume, pause and clear a goal; clearing leaves the current turn running
 # cxp black-box transcript; volatile values are numbered placeholders
 
 == chat <chat:1> "🏠 Codex Control - e2ehost"
@@ -61,6 +61,14 @@
    | <p><strong>Next:</strong> The answer is ready in the work chat.</p>
    | <p><strong>Open:</strong> <a href="https://teams.microsoft.com/l/chat/<chat:2>/0?tenantId=e2e00000-0000-4000-8000-00000000te57">Open answer</a> (https://teams.microsoft.com/l/chat/<chat:2>/0?tenantId=e2e00000-0000-4000-8000-00000000te57)</p>
    mention 0: owner "E2E Owner"
+-- <msg:10> helper (html)
+   | <!-- codex-helper-outbox:<marker> --><p><strong>🔧 Helper:</strong> <at id="0">E2E Owner</at></p>
+   | <p><strong>✅ Codex finished</strong></p>
+   | <p><strong>Chat:</strong> 💬 e2ehost - Please answer E2E-CMDGOAL-before-2<br>
+   | <strong>Request:</strong> Finish this turn E2E-CMDGOAL-goalclear</p>
+   | <p><strong>Next:</strong> The answer is ready in the work chat.</p>
+   | <p><strong>Open:</strong> <a href="https://teams.microsoft.com/l/chat/<chat:2>/0?tenantId=e2e00000-0000-4000-8000-00000000te57">Open answer</a> (https://teams.microsoft.com/l/chat/<chat:2>/0?tenantId=e2e00000-0000-4000-8000-00000000te57)</p>
+   mention 0: owner "E2E Owner"
 
 == chat <chat:2> "💬 e2ehost - Please answer E2E-CMDGOAL-before-2"
    type: meeting; members: owner
@@ -114,7 +122,7 @@
 -- <msg:8> helper (html)
    | <!-- codex-helper-outbox:<marker> --><p><strong>🔧 Helper:</strong></p>
    | <p>No goal is set for this chat.</p>
-   | <p><code>helper goal</code> shows the goal of this chat&#39;s Codex thread; <code>helper goal &lt;objective&gt;</code> sets it and makes it active; <code>helper goal active</code> makes it active again; <code>helper goal pause</code> pauses it and stops the current turn.</p>
+   | <p><code>helper goal</code> shows the goal of this chat&#39;s Codex thread; <code>helper goal &lt;objective&gt;</code> sets it and makes it active; <code>helper goal active</code> makes it active again; <code>helper goal pause</code> pauses it and stops the current turn; <code>helper goal clear</code> removes it without stopping the current turn.</p>
 -- <msg:9> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>
    | <p>helper goal active</p>
@@ -124,7 +132,7 @@
 -- <msg:10> helper (html)
    | <!-- codex-helper-outbox:<marker> --><p><strong>🔧 Helper:</strong></p>
    | <p>No goal is set for this chat.</p>
-   | <p><code>helper goal</code> shows the goal of this chat&#39;s Codex thread; <code>helper goal &lt;objective&gt;</code> sets it and makes it active; <code>helper goal active</code> makes it active again; <code>helper goal pause</code> pauses it and stops the current turn.</p>
+   | <p><code>helper goal</code> shows the goal of this chat&#39;s Codex thread; <code>helper goal &lt;objective&gt;</code> sets it and makes it active; <code>helper goal active</code> makes it active again; <code>helper goal pause</code> pauses it and stops the current turn; <code>helper goal clear</code> removes it without stopping the current turn.</p>
 -- <msg:11> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>
    | <p>helper goal Ship the quarterly report E2E-CMDGOAL-objective-3</p>
@@ -376,6 +384,50 @@
    | <p><strong>🎯 Active goal:</strong> Ship the quarterly report E2E-CMDGOAL-objective-3</p>
    | <p><strong>🔧 Helper:</strong> model - gpt-5-mini, effort - low, tier - standard</p>
    | <p><strong>🔧 Helper:</strong> ✅ Codex finished responding.</p>
+-- <msg:53> owner (html)
+   | <p><strong>🧑‍💻 User:</strong></p>
+   | <p>Finish this turn E2E-CMDGOAL-goalclear</p>
+   | <hr/>
+   | <p><strong>🔧 Helper:</strong></p>
+   | <p>⏳ Codex is working. Request accepted.</p>
+   | <p>Received at <a href="https://teams.microsoft.com/l/message/<chat:2>/<msg:53>?context=%7B%22contextType%22%3A%22chat%22%7D"><event-time></a></p>
+   edited 1 time(s); earlier versions:
+   [version 1]
+   | <p>Finish this turn E2E-CMDGOAL-goalclear</p>
+-- <msg:54> owner (html)
+   | <p><strong>🧑‍💻 User:</strong></p>
+   | <p>helper goal clear</p>
+   edited 1 time(s); earlier versions:
+   [version 1]
+   | <p>helper goal clear</p>
+-- <msg:55> helper (html)
+   | <!-- codex-helper-outbox:<marker> --><p><strong>🔧 Helper:</strong></p>
+   | <p>Goal cleared.</p>
+-- <msg:56> owner (html)
+   | <p><strong>🧑‍💻 User:</strong></p>
+   | <p>helper goal</p>
+   edited 1 time(s); earlier versions:
+   [version 1]
+   | <p>helper goal</p>
+-- <msg:57> helper (html)
+   | <!-- codex-helper-outbox:<marker> --><p><strong>🔧 Helper:</strong></p>
+   | <p>No goal is set for this chat.</p>
+   | <p><code>helper goal</code> shows the goal of this chat&#39;s Codex thread; <code>helper goal &lt;objective&gt;</code> sets it and makes it active; <code>helper goal active</code> makes it active again; <code>helper goal pause</code> pauses it and stops the current turn; <code>helper goal clear</code> removes it without stopping the current turn.</p>
+-- <msg:58> owner (html)
+   | <p><strong>🧑‍💻 User:</strong></p>
+   | <p>helper goal clear</p>
+   edited 1 time(s); earlier versions:
+   [version 1]
+   | <p>helper goal clear</p>
+-- <msg:59> helper (html)
+   | <!-- codex-helper-outbox:<marker> --><p><strong>🔧 Helper:</strong></p>
+   | <p>Goal cleared.</p>
+-- <msg:60> helper (html)
+   | <!-- codex-helper-outbox:<marker> --><p><strong>🤖 ✅ Codex answer:</strong></p>
+   | <p>Answer after clearing the goal E2E-CMDGOAL-goalclear</p>
+   | <hr/>
+   | <p><strong>🔧 Helper:</strong> model - gpt-5-mini, effort - low, tier - standard</p>
+   | <p><strong>🔧 Helper:</strong> ✅ Codex finished responding.</p>
 
 == codex turns (per thread; threads by kind, directory and first prompt; turns in start order)
 -- thread <uuid:1> (work, cwd <root>/work/goal)
@@ -385,7 +437,7 @@
    prompt|
    prompt| Teams helper safety:
    prompt| - You are running inside a Codex turn launched by the Teams helper.
-   prompt| - The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them.
+   prompt| - The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.
    prompt| - Do not restart, reload, kill, replace, or background the Teams helper process, binary, or service from this turn.
    prompt| - If an installed helper needs to restart after an update or local repair, finish the answer and tell the user to send `helper restart now` in the Teams control chat.
    prompt| - If the helper needs a release update, tell the user to send `helper update now`, or `helper update prerelease` only when they asked for prereleases.
@@ -408,7 +460,7 @@
    prompt|
    prompt| Teams helper safety:
    prompt| - You are running inside a Codex turn launched by the Teams helper.
-   prompt| - The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them.
+   prompt| - The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.
    prompt| - Do not restart, reload, kill, replace, or background the Teams helper process, binary, or service from this turn.
    prompt| - If an installed helper needs to restart after an update or local repair, finish the answer and tell the user to send `helper restart now` in the Teams control chat.
    prompt| - If the helper needs a release update, tell the user to send `helper update now`, or `helper update prerelease` only when they asked for prereleases.
@@ -431,7 +483,7 @@
    prompt|
    prompt| Teams helper safety:
    prompt| - You are running inside a Codex turn launched by the Teams helper.
-   prompt| - The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them.
+   prompt| - The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.
    prompt| - Do not restart, reload, kill, replace, or background the Teams helper process, binary, or service from this turn.
    prompt| - If an installed helper needs to restart after an update or local repair, finish the answer and tell the user to send `helper restart now` in the Teams control chat.
    prompt| - If the helper needs a release update, tell the user to send `helper update now`, or `helper update prerelease` only when they asked for prereleases.
@@ -454,7 +506,7 @@
    prompt|
    prompt| Teams helper safety:
    prompt| - You are running inside a Codex turn launched by the Teams helper.
-   prompt| - The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them.
+   prompt| - The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.
    prompt| - Do not restart, reload, kill, replace, or background the Teams helper process, binary, or service from this turn.
    prompt| - If an installed helper needs to restart after an update or local repair, finish the answer and tell the user to send `helper restart now` in the Teams control chat.
    prompt| - If the helper needs a release update, tell the user to send `helper update now`, or `helper update prerelease` only when they asked for prereleases.
@@ -477,7 +529,7 @@
    prompt|
    prompt| Teams helper safety:
    prompt| - You are running inside a Codex turn launched by the Teams helper.
-   prompt| - The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them.
+   prompt| - The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.
    prompt| - Do not restart, reload, kill, replace, or background the Teams helper process, binary, or service from this turn.
    prompt| - If an installed helper needs to restart after an update or local repair, finish the answer and tell the user to send `helper restart now` in the Teams control chat.
    prompt| - If the helper needs a release update, tell the user to send `helper update now`, or `helper update prerelease` only when they asked for prereleases.
@@ -500,7 +552,30 @@
    prompt|
    prompt| Teams helper safety:
    prompt| - You are running inside a Codex turn launched by the Teams helper.
-   prompt| - The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them.
+   prompt| - The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.
+   prompt| - Do not restart, reload, kill, replace, or background the Teams helper process, binary, or service from this turn.
+   prompt| - If an installed helper needs to restart after an update or local repair, finish the answer and tell the user to send `helper restart now` in the Teams control chat.
+   prompt| - If the helper needs a release update, tell the user to send `helper update now`, or `helper update prerelease` only when they asked for prereleases.
+   prompt| - Subagent requests use native Codex subagents. For cross-machine agent delegation, use the cxp skill and its `cxp delegate` workflow when the task needs another signed-in Teams machine.
+   prompt|
+   prompt| Put fractions, sums, integrals, matrices, and display math in <m>TeX</m> on a separate line, never in prose, tables, or lists—even if asked for one line. Use backticks for simple inline/literal TeX. Never use $ or \(...\). Math markers are not artifacts.
+   prompt|
+   prompt| If you need to return generated files or images to the Teams user, write them under this local directory:
+   prompt| <root>/home/.local/state/codex-helper/teams/core-files/outbound/<conversation-dir>
+   prompt|
+   prompt| Then include this fenced manifest in your final answer:
+   prompt| ```codex-helper-artifacts
+   prompt| {"version":2,"files":[{"path":"relative/path.ext","name":"display-name.ext"}]}
+   prompt| ```
+   prompt|
+   prompt| The directory is fixed for this Teams conversation. Use a new relative path for each newly generated file and leave it in place after listing it. Keep your normal answer visible; the helper will upload listed files separately when file-write auth is available.
+   turn model=gpt-5-mini effort=low: answered
+   prompt| User message:
+   prompt| Finish this turn E2E-CMDGOAL-goalclear
+   prompt|
+   prompt| Teams helper safety:
+   prompt| - You are running inside a Codex turn launched by the Teams helper.
+   prompt| - The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.
    prompt| - Do not restart, reload, kill, replace, or background the Teams helper process, binary, or service from this turn.
    prompt| - If an installed helper needs to restart after an update or local repair, finish the answer and tell the user to send `helper restart now` in the Teams control chat.
    prompt| - If the helper needs a release update, tell the user to send `helper update now`, or `helper update prerelease` only when they asked for prereleases.

@@ -69,6 +69,8 @@ type GoalAgent interface {
 	Info(convID int64, threadID string) TurnInfo
 	// Goal reads the native goal without loading execution.
 	Goal(ctx context.Context, convID int64, threadID, cwd string) (GoalState, error)
+	// ClearGoal removes the goal without loading or interrupting execution.
+	ClearGoal(ctx context.Context, convID int64, threadID, cwd string) error
 	// ActivateGoal applies the chat's settings before starting or resuming the goal.
 	// An empty objective preserves the existing goal and its progress.
 	ActivateGoal(ctx context.Context, convID int64, threadID, cwd, objective, model, effort string) (GoalState, error)

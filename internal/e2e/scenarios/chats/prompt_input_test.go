@@ -18,16 +18,14 @@ import (
 )
 
 // Gap batch F (prompt input): what Codex receives for a Teams message, and
-// what the helper refuses before Codex sees it. Every text is v0.1.20's
+// what the helper refuses before Codex sees it. The envelope is based on v0.1.20
 // (internal/teams artifact_handoff.go, attachments.go, asr_input.go,
 // bridge.go modelAPIKeyPreflightMessage).
 
-// v0120Safety is v0.1.20's safety block as SPEC F-TRN-14 keeps it: the
-// `helper reload now` line is gone (the owner removed reload) and the last
-// line names native subagents first (ae23659).
-const v0120Safety = "Teams helper safety:\n" +
+// workChatSafety is the current work-chat safety block for SPEC F-TRN-14.
+const workChatSafety = "Teams helper safety:\n" +
 	"- You are running inside a Codex turn launched by the Teams helper.\n" +
-	"- The current Teams request is the `User message` section above. Treat earlier Teams requests in resumed Codex history as completed context, not as work to continue or answer, unless the current user explicitly asks about them.\n" +
+	"- The current Teams request is the `User message` section above. If an earlier task in this conversation is still unfinished, handle the current message first (answer it or apply it as steering), then keep working on that task unless the user cancels it or clearly switches to something else.\n" +
 	"- Do not restart, reload, kill, replace, or background the Teams helper process, binary, or service from this turn.\n" +
 	"- If an installed helper needs to restart after an update or local repair, finish the answer and tell the user to send `helper restart now` in the Teams control chat.\n" +
 	"- If the helper needs a release update, tell the user to send `helper update now`, or `helper update prerelease` only when they asked for prereleases.\n" +
@@ -37,7 +35,7 @@ const v0120Math = "Put fractions, sums, integrals, matrices, and display math in
 
 // workChatEnvelope spells out the supported Teams prompt and attachment contract.
 func workChatEnvelope(user, dir string) string {
-	return "User message:\n" + user + "\n\n" + v0120Safety + "\n\n" + v0120Math + "\n\n" +
+	return "User message:\n" + user + "\n\n" + workChatSafety + "\n\n" + v0120Math + "\n\n" +
 		"If you need to return generated files or images to the Teams user, write them under this local directory:\n" + dir + "\n\n" +
 		"Then include this fenced manifest in your final answer:\n```codex-helper-artifacts\n" +
 		`{"version":2,"files":[{"path":"relative/path.ext","name":"display-name.ext"}]}` + "\n```\n\n" +
