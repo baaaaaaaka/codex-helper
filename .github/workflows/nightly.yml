@@ -1411,7 +1411,7 @@ jobs:
   # way on every platform, on samples in the containers Teams sends.
   voice-media:
     name: Voice samples
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Speak and encode
