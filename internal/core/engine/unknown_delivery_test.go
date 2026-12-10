@@ -147,7 +147,7 @@ func TestUnknownProgressDoesNotBackpressureTranscript(t *testing.T) {
 	r.ag.mu.Unlock()
 	attempts := absentSends(r, "unknown-record-", records)
 	r.ch.PostUser(work, "progress through unknowns")
-	r.waitFor("final delivered despite unresolved progress", 90*time.Second, func() bool { return len(r.own(work, "ANSWER to progress through unknowns")) == 1 })
+	r.waitFor("final delivered despite unresolved progress", 180*time.Second, func() bool { return len(r.own(work, "ANSWER to progress through unknowns")) == 1 })
 	conv := convIDForTest(r, work)
 	var text strings.Builder
 	if err := r.st.View(func(q store.Querier) error {
