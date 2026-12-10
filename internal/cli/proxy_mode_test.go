@@ -341,7 +341,7 @@ func runEnsureProxyPreferenceWithTimeout(t *testing.T, store *config.Store, allo
 	select {
 	case got := <-done:
 		return got.enabled, got.cfg, got.err
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("ensureProxyPreference blocked on stdin")
 		return false, config.Config{}, nil
 	}

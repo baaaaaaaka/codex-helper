@@ -24,6 +24,8 @@ func TestGoalCommands(t *testing.T) {
 		Guarantees: []string{"cmd-goal"},
 		Title:      "Teams can set, resume, pause and clear a goal; clearing leaves the current turn running",
 		Budget:     180 * time.Second,
+		// Leave room for command-triggered readbacks within the no-loop budget.
+		Interval: 500 * time.Millisecond,
 	})
 	defer s.Finish()
 	run := s.Token("goalrun")
