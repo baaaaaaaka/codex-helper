@@ -146,10 +146,10 @@ func TestNightlyWorkflowKeepsSlowTierChecksAndGatesReleases(t *testing.T) {
 
 	platform := workflowJobBlock(t, workflow, "platform-integration")
 	for _, combo := range []string{
-		"- os: ubuntu-latest\n            shard: platform-integration",
+		"- os: ubuntu-24.04\n            shard: platform-integration",
 		"- os: macos-latest\n            shard: platform-integration",
 		"- os: windows-latest\n            shard: platform-integration",
-		"- os: ubuntu-latest\n            shard: state-perf",
+		"- os: ubuntu-24.04\n            shard: state-perf",
 		"- os: windows-latest\n            shard: windows-skills-desktop",
 		"- os: windows-latest\n            shard: windows-skills-desktop-b",
 		"- os: windows-latest\n            shard: windows-codex-e2e",

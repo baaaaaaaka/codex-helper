@@ -357,10 +357,10 @@ fi
             sorted(combos),
             sorted(
                 [
-                    ("ubuntu-latest", "platform-integration"),
+                    ("ubuntu-24.04", "platform-integration"),
                     ("macos-latest", "platform-integration"),
                     ("windows-latest", "platform-integration"),
-                    ("ubuntu-latest", "state-perf"),
+                    ("ubuntu-24.04", "state-perf"),
                     ("ubuntu-latest", "scripts"),
                     ("macos-latest", "scripts"),
                     ("windows-latest", "scripts"),
