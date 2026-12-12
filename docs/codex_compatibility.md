@@ -4,9 +4,10 @@ Auto-updated by `.github/workflows/codex-release-monitor.yml`.
 
 | Codex version | linux | mac | windows | centos7 | rockylinux8 | ubuntu20.04 | last_tested_utc |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0.178.0-alpha.3 | pass | not-run | pass | pass | pass | pass | 2026-12-11T17:30:18Z |
+| 0.178.0-alpha.3 | pass | pass | pass | pass | pass | pass | 2026-12-12T08:55:16Z |
 | 0.178.0-alpha.2 | pass | pass | pass | pass | pass | pass | 2026-12-11T01:45:58Z |
-| 0.177.1 | pass | not-run | pass | pass | pass | pass | 2026-12-11T17:30:18Z |
+| 0.177.3 | pass | pass | pass | pass | pass | pass | 2026-12-12T08:55:16Z |
+| 0.177.1 | pass | pass | pass | pass | pass | pass | 2026-12-12T08:55:16Z |
 | 0.177.0 | pass | pass | pass | pass | pass | pass | 2026-12-11T01:45:58Z |
 | 0.177.0-alpha.5 | pass | pass | pass | pass | pass | pass | 2026-12-10T08:36:03Z |
 | 0.177.0-alpha.2 | pass | not-run | pass | pass | pass | pass | 2026-12-09T19:25:42Z |
