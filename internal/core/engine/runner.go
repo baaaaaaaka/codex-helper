@@ -656,15 +656,22 @@ func (e *Engine) execTurn(ctx context.Context, cs *convState, tr store.Turn, req
 		e.clearRun(id, rs)
 		return
 	}
-	if errors.Is(err, ErrBackendUncertain) {
+	queueUncertain := errors.Is(err, ErrQueuedDispatchUncertain)
+	if queueUncertain || errors.Is(err, ErrBackendUncertain) {
+		reason := "shared backend disconnected"
+		notice := "The connection to the shared Codex session was lost. The task may still be running in TUI. This chat is paused to avoid sending the request twice; close its TUI windows before restarting the helper to reconcile it."
+		if queueUncertain {
+			reason = "shared backend queued dispatch unknown"
+			notice = "Codex accepted your request into its queue, but the helper could not verify whether it started. This chat is paused to avoid sending the request twice; close its TUI windows before restarting the helper to check the original request."
+		}
 		e.mu.Lock()
 		cs.paused = true
 		e.mu.Unlock()
 		_ = e.update(func(tx *store.Tx) error {
-			if err := tx.Pause(id, "shared backend disconnected"); err != nil {
+			if err := tx.Pause(id, reason); err != nil {
 				return err
 			}
-			return e.enqueueNotice(tx, id, fmt.Sprintf("turn:%d:unknown", tr.ID), "The connection to the shared Codex session was lost. The task may still be running in TUI. This chat is paused to avoid sending the request twice; close its TUI windows before restarting the helper to reconcile it.")
+			return e.enqueueNotice(tx, id, fmt.Sprintf("turn:%d:unknown", tr.ID), notice)
 		})
 		e.clearRun(id, rs)
 		return
@@ -850,7 +857,10 @@ func (e *Engine) finish(ctx context.Context, cs *convState, tr store.Turn, out T
 		out.Final = final
 		if final != "" {
 			doc := answerDoc(final)
-			doc.Notes = infoNotes(e.turnInfo(cs.id), true)
+			info := e.turnInfo(cs.id)
+			thread := firstNonEmpty(tr.ThreadID, e.threadOf(cs.id))
+			info.Model, info.Effort = e.answerModel(ctx, cs.id, thread, firstNonEmpty(out.CodexTurnID, tr.CodexTurnID), out.RolloutPath).Settings()
+			doc.Notes = infoNotes(info, true)
 			// Batch B: a control-chat answer mentions the owner itself
 			// (v0.1.20 outboxAlreadyMentionedControlOwner); finalMention
 			// adds no second mention.

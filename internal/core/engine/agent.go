@@ -188,6 +188,7 @@ type TurnOutcome struct {
 	// ResumeAfterInterruption marks a transport/process interruption, not a user cancellation.
 	ResumeAfterInterruption bool
 	CodexTurnID             string
+	RolloutPath             string // read-only hint from the native thread response
 	Status                  string
 	Final                   string
 	Error                   string
@@ -264,6 +265,9 @@ type SteerObserver interface {
 
 // ErrBackendUncertain preserves shared native work after a transport failure.
 var ErrBackendUncertain = errors.New("shared Codex connection lost; input outcome is unknown")
+
+// ErrQueuedDispatchUncertain preserves an accepted input whose dispatch could not be verified.
+var ErrQueuedDispatchUncertain = errors.New("shared Codex queued input dispatch is unknown")
 
 // InputRejected is a definite rejection: no input was accepted.
 type InputRejected struct{ Reason string }

@@ -451,7 +451,17 @@ func (s *server) current(id string) (*Thread, error) {
 func (s *server) threadView(t *Thread, includeTurns bool) map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return threadJSON(t, includeTurns)
+	view := threadJSON(t, includeTurns)
+	settings, ok := s.settings[t.ID]
+	if !ok {
+		settings = s.configSettings()
+	}
+	view["model"] = settings[0]
+	view["reasoningEffort"] = nil
+	if settings[1] != "" {
+		view["reasoningEffort"] = settings[1]
+	}
+	return view
 }
 
 func threadJSON(t *Thread, includeTurns bool) map[string]any {
@@ -620,7 +630,12 @@ func (s *server) startTurn(p map[string]any) (any, *rpcError) {
 	// Like Codex, the rollout gets the turn start and the user message
 	// right away; the rest is appended when the turn ends.
 	if w := s.rolloutLocked(t); w != nil {
-		open, werr := w.BeginTurn(rollout.Turn{ID: turnID, ClientID: clientID, Prompt: prompt, GoalContinuation: goalContinuation})
+		settings, ok := s.settings[threadID]
+		if !ok {
+			settings = s.configSettings()
+		}
+		open, werr := w.BeginTurn(rollout.Turn{ID: turnID, ClientID: clientID, Prompt: prompt, GoalContinuation: goalContinuation,
+			Model: settings[0], Effort: settings[1]})
 		if werr != nil {
 			fmt.Fprintf(s.cfg.Log, "fakecodex: rollout: %v\n", werr)
 		} else {

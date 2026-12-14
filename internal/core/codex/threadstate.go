@@ -32,6 +32,7 @@ const (
 
 // ThreadInfo is what a server knows of one loaded thread.
 type ThreadInfo struct {
+	RolloutPath  string
 	Goal         *Goal // nil is absence only when GoalKnown
 	GoalKnown    bool
 	goalRevision uint64
@@ -179,9 +180,10 @@ func (s *Server) setSettings(threadID, model string, effort, tier *string) {
 // response.
 func (s *Server) loadedResponse(threadID string, raw json.RawMessage) {
 	var m struct {
-		Model           string  `json:"model"`
-		ReasoningEffort *string `json:"reasoningEffort"`
-		ServiceTier     *string `json:"serviceTier"`
+		Thread          struct{ Path string } `json:"thread"`
+		Model           string                `json:"model"`
+		ReasoningEffort *string               `json:"reasoningEffort"`
+		ServiceTier     *string               `json:"serviceTier"`
 	}
 	if threadID == "" || json.Unmarshal(raw, &m) != nil {
 		return
@@ -195,6 +197,11 @@ func (s *Server) loadedResponse(threadID string, raw json.RawMessage) {
 		tier = &empty
 	}
 	s.setSettings(threadID, m.Model, effort, tier)
+	if m.Thread.Path != "" {
+		s.mu.Lock()
+		s.threadLocked(threadID).RolloutPath = m.Thread.Path
+		s.mu.Unlock()
+	}
 }
 
 // UpdateThreadSettings applies overrides to subsequent turns of a loaded thread.

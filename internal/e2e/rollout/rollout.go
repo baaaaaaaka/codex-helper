@@ -276,6 +276,8 @@ type Turn struct {
 	// ClientID is the turn/start clientUserMessageId, recorded as client_id
 	// on the UserMessage item. Empty generates a random one (TUI turns).
 	ClientID   string
+	Model      string
+	Effort     string
 	Prompt     string
 	Commentary string
 	Answer     string
@@ -346,6 +348,13 @@ func (w *Writer) BeginTurn(turn Turn) (OpenTurn, error) {
 	for _, img := range turn.Images {
 		content = append(content, map[string]any{"type": "input_image", "image_url": img})
 	}
+	model, effort := turn.Model, turn.Effort
+	if model == "" {
+		model = "gpt-5-codex"
+		if effort == "" {
+			effort = "medium"
+		}
+	}
 	recs := []map[string]any{
 		line(w.tick(), "event_msg", map[string]any{
 			"type": "task_started",
@@ -360,7 +369,7 @@ func (w *Writer) BeginTurn(turn Turn) (OpenTurn, error) {
 			"turn_id": turnID, "root_turn_id": turnID, "cwd": w.Cwd,
 			"approval_policy": "on-request", "approvals_reviewer": "user",
 			"sandbox_policy": map[string]any{"type": "workspace-write", "writable_roots": []any{}, "network_access": false},
-			"model":          "gpt-5-codex", "effort": "medium", "summary": "auto",
+			"model":          model, "effort": effort, "summary": "auto",
 		}),
 	}
 	if !turn.GoalContinuation {

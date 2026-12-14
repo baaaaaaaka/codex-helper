@@ -384,11 +384,11 @@ func TestGoalModelSwitchFailureSavesSettingsForExplicitResume(t *testing.T) {
 
 func TestGoalTriggerWithMissingSnapshotIsExplicitlyUnknown(t *testing.T) {
 	notes := infoNotes(TurnInfo{GoalTriggered: true}, true)
-	if len(notes) != 1 || notes[0].Text != "unconfirmed" {
+	if len(notes) != 2 || notes[0].Text != "unconfirmed" || notes[1].Text != "model - unknown" {
 		t.Fatal(notes)
 	}
-	if len(infoNotes(TurnInfo{}, true)) != 0 {
-		t.Fatal("ordinary messages acquired a goal annotation")
+	if notes := infoNotes(TurnInfo{}, true); len(notes) != 1 || notes[0].Text != "model - unknown" {
+		t.Fatalf("ordinary answer should only have its model note: %v", notes)
 	}
 }
 

@@ -36,6 +36,7 @@ type mirrorState struct {
 	mu              sync.Mutex
 	progressClients map[string]int64
 	progressTurns   map[string]int64
+	answerModels    map[answerTurn]transcript.AnswerModel
 	skipTurns       map[string]bool // helper-owned Codex turn id -> shared transport
 	files           map[string]*mirrorFile
 	blocked         map[int64]map[string]blockedMirrorThread
@@ -1135,6 +1136,7 @@ func (e *Engine) mirrorRead(ctx context.Context, f *mirrorFile, info transcript.
 		f.tracker = e.mirrorTracker(f)
 		return
 	}
+	e.rememberAnswerModels(f.src.ThreadID, outs)
 	woke, created := false, false
 	e.mu.Lock()
 	var label string
@@ -1400,6 +1402,9 @@ func (e *Engine) renderMirrorMode(ctx context.Context, conv int64, thread string
 			}
 		}
 		info.GoalTriggered = o.GoalTriggered
+		if o.Kind == transcript.OutputFinal {
+			info.Model, info.Effort = o.AnswerModel.Settings()
+		}
 		doc.Notes = infoNotes(info, o.Kind == transcript.OutputFinal)
 	}
 	parts, err := e.ch.Render(ctx, doc)

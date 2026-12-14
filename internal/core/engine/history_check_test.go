@@ -25,6 +25,7 @@ func TestHistoryMessageLabels(t *testing.T) {
 		{"🤖 ✅ Codex answer [part 1/2]:\nfirst half", false, "firsthalf", true},
 		// The goal and model lines before the footer (2026-11-07).
 		{"🤖 ✅ Codex answer:\nDone.\n🎯 Active goal: ship it\n🔧 Helper: model - gpt-5, effort - high, tier - fast\n🔧 Helper: ✅ Codex finished responding.", false, "done", true},
+		{"🤖 ✅ Codex answer:\nDone.\n🔧 Helper: model - unknown\n🔧 Helper: ✅ Codex finished responding.", false, "done", true},
 		{"🤖 ✅ Codex answer:\nThe Active goal: line stays\n🔧 Helper: ✅ Codex finished responding.", false, "theactivegoallinestays", true},
 		{"🤖 ⏳ Codex status:\nworking", false, "", false},
 		{"🔧 Helper:\nWork chat is ready.", false, "", false},

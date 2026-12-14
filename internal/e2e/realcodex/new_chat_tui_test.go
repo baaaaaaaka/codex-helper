@@ -273,14 +273,105 @@ func testRealCodexNewChatTUI(t *testing.T, aaa bool) {
 		t.Fatalf("hidden or repeated user input: %v", actual)
 	}
 	if !aaa {
-		testSharedApprovalReconnect(t, ctx, cxp, config, native, ids[dirs[0]], dirs[0], processEnv, resumed, resp)
+		reconnected := testSharedApprovalReconnect(t, ctx, cxp, config, native, ids[dirs[0]], dirs[0], processEnv, resumed, resp)
+		testIdleSharedModelSettings(t, ctx, fg, reconnected, resp)
 	}
 	for _, v := range fg.Violations() {
 		t.Errorf("Graph violation: %+v", v)
 	}
 }
 
-func testSharedApprovalReconnect(t *testing.T, ctx context.Context, cxp, config, native, thread, cwd string, env []string, first *nativePTY, resp *Responses) {
+func testIdleSharedModelSettings(t *testing.T, ctx context.Context, fg *fakegraph.Server, tui *nativePTY, resp *Responses) {
+	t.Helper()
+	var chatID string
+	waitNative(t, ctx, "Teams work chat for the attached TUI", func() bool {
+		for _, m := range fg.AllMessages() {
+			if strings.Contains(m.PlainText(), "ANSWER(native-resumed-third)") {
+				chatID = m.ChatID
+				return true
+			}
+		}
+		return false
+	})
+	defer func() {
+		if t.Failed() {
+			for _, m := range fg.Messages(chatID) {
+				t.Logf("Teams: %s", m.PlainText())
+			}
+		}
+	}()
+	post := func(text string) {
+		t.Helper()
+		if _, err := fg.PostAsUser(chatID, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hasReply := func(text string) bool {
+		for _, m := range fg.Messages(chatID) {
+			if strings.Contains(m.PlainText(), text) {
+				return true
+			}
+		}
+		return false
+	}
+	tui.submit(t, ctx, "probe:hold:model-switch-busy")
+	select {
+	case <-resp.Started("model-switch-busy"):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	const switchModel = "model reset"
+	post(switchModel)
+	waitNative(t, ctx, "busy shared model switch refused", func() bool {
+		return hasReply("Model switching is unavailable while an external turn is active.") ||
+			hasReply("until this shared chat is idle") || hasReply("until Codex confirms this shared chat is idle")
+	})
+	resp.Release("model-switch-busy")
+	waitNative(t, ctx, "busy request completes normally", func() bool {
+		return hasReply("ANSWER-model-switch-busy")
+	})
+	post(switchModel)
+	waitNative(t, ctx, "shared settings confirmed", func() bool {
+		return hasReply("Codex confirmed the shared settings.")
+	})
+	tui.submit(t, ctx, "native-after-idle-switch")
+	waitNative(t, ctx, "TUI request after shared switch", func() bool {
+		return strings.Contains(tui.text(), "ANSWER(native-after-idle-switch)")
+	})
+	post("teams-after-idle-switch")
+	waitNative(t, ctx, "Teams request after shared switch", func() bool {
+		return hasReply("ANSWER(User message:\nteams-after-idle-switch")
+	})
+	counts := map[string]int{}
+	var switchedModel, switchedEffort string
+	for _, req := range resp.Requests() {
+		switch {
+		case req.Marker == "hold:model-switch-busy":
+			counts[req.Marker]++
+			if req.Cancelled || req.Model != "probe-model" {
+				t.Fatalf("busy TUI request was changed: %+v", req)
+			}
+		case strings.Contains(req.UserText, "native-after-idle-switch"), strings.Contains(req.UserText, "teams-after-idle-switch"):
+			if strings.Contains(req.UserText, "native-after-idle-switch") {
+				if req.Model == "probe-model" || req.Effort == "" || !hasReply(req.Model) {
+					t.Fatalf("shared switch did not reach TUI inference: %+v", req)
+				}
+				switchedModel, switchedEffort = req.Model, req.Effort
+				counts["native"]++
+			} else {
+				if req.Model != switchedModel || req.Effort != switchedEffort {
+					t.Fatalf("Teams and TUI used different settings: %+v, TUI used %s/%s", req, switchedModel, switchedEffort)
+				}
+				counts["teams"]++
+			}
+		}
+	}
+	if counts["hold:model-switch-busy"] != 1 || counts["native"] != 1 || counts["teams"] != 1 {
+		t.Fatalf("missing or repeated requests: %v", counts)
+	}
+}
+
+func testSharedApprovalReconnect(t *testing.T, ctx context.Context, cxp, config, native, thread, cwd string, env []string, first *nativePTY, resp *Responses) *nativePTY {
 	t.Helper()
 	open := func() *nativePTY {
 		w := startNativePTY(t, ctx, cxp, []string{"--config", config, "history", "open", thread, "--codex-path", native}, cwd, env)
@@ -320,6 +411,7 @@ func testSharedApprovalReconnect(t *testing.T, ctx context.Context, cxp, config,
 	if len(resp.Requests()) != before+1 {
 		t.Fatal("the pending approval did not continue exactly once")
 	}
+	return third
 }
 
 func waitNative(t *testing.T, ctx context.Context, what string, ok func() bool) {

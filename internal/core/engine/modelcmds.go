@@ -453,7 +453,7 @@ func (e *Engine) modelSwitch(ctx context.Context, j cmdJob, c modelChat, ref, so
 	if notice != "" && explicitEffort == "" {
 		text += "\n\n" + notice
 	}
-	e.applyModelEffort(ctx, j, c, sel, source, eff, effSrc, text)
+	e.applyModelEffort(ctx, j, c, sel, source, eff, effSrc, text, "")
 }
 
 // modelAndEffort first resolves the complete name, preserving display names
@@ -615,9 +615,10 @@ func (e *Engine) effortSet(ctx context.Context, j cmdJob, c modelChat, m Model, 
 		return
 	}
 	prev := firstNonEmpty(c.th.PendingEffort, c.th.Effort, "unset")
-	text := fmt.Sprintf("Reasoning effort updated for this %s chat\nPrevious: `%s`\nEffective for next turn: `%s`\nModel: `%s`\nSource: %s\nApplies to turns that start after this change in this chat; an active task is interrupted and continued with the new settings.",
+	text := fmt.Sprintf("Reasoning effort updated for this %s chat\nPrevious: `%s`\nEffective for next turn: `%s`\nModel: `%s`\nSource: %s",
 		c.kind, prev, eff, m.ID, effortSourceLabel(source))
-	e.applyModelEffort(ctx, j, c, c.modelID(), c.th.ModelSource, eff, source, text)
+	const continuationNote = "\nApplies to turns that start after this change in this chat; an active task is interrupted and continued with the new settings."
+	e.applyModelEffort(ctx, j, c, c.modelID(), c.th.ModelSource, eff, source, text, continuationNote)
 }
 
 // globalDefaultEffort is v0.1.20's ResolveDefaultReasoningEffort for a

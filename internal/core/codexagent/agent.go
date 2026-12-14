@@ -200,6 +200,21 @@ func (a *Agent) Run(ctx context.Context, req engine.TurnRequest, hooks engine.Tu
 	if hooks.Cancelled != nil && hooks.Cancelled() {
 		return engine.TurnOutcome{NotStarted: true, Status: engine.StatusInterrupted, Error: "cancelled before Codex started the turn"}, nil
 	}
+	var reloadMissingThread func(context.Context) error
+	if !newThread {
+		reloadMissingThread = func(ctx context.Context) error {
+			if hooks.Cancelled != nil && hooks.Cancelled() {
+				return codex.ErrQueueCancelled
+			}
+			if err := lease.Reload(ctx, threadID); err != nil {
+				return err
+			}
+			if hooks.Cancelled != nil && hooks.Cancelled() {
+				return codex.ErrQueueCancelled
+			}
+			return nil
+		}
+	}
 	res, err := srv.RunTurn(ctx, codex.TurnStartParams{
 		ThreadID: threadID, Input: in, ClientID: req.TurnKey, Cwd: req.Cwd, Model: req.Model, Effort: req.Effort,
 		Queue: req.Queue, QueueCancelled: rt.queueCancelled,
@@ -216,6 +231,7 @@ func (a *Agent) Run(ctx context.Context, req engine.TurnRequest, hooks engine.Tu
 			}
 		},
 	}, a.cfg.Poll, codex.TurnHooks{
+		ReloadMissingThread: reloadMissingThread,
 		Started: func(id string) {
 			a.mu.Lock()
 			rt.turnID = id
@@ -247,6 +263,9 @@ func (a *Agent) Run(ctx context.Context, req engine.TurnRequest, hooks engine.Tu
 	var ns *codex.ErrNotStarted
 	switch {
 	case errors.Is(err, codex.ErrQueueCancelled):
+		if !req.Queue {
+			return engine.TurnOutcome{NotStarted: true, Status: engine.StatusInterrupted, Error: "cancelled before Codex started the turn"}, nil
+		}
 		return engine.TurnOutcome{NotStarted: true, Status: engine.StatusInterrupted, Error: "cancelled before queued input dispatched"}, nil
 	case errors.As(err, &ns):
 		return a.notStarted(ctx, ns.Err)
@@ -266,6 +285,9 @@ func (a *Agent) Run(ctx context.Context, req engine.TurnRequest, hooks engine.Tu
 		return engine.TurnOutcome{CodexTurnID: res.TurnID, ResumeAfterInterruption: a.rememberStopped(req.ConvID, srv), Error: srv.ExitReason()}, engine.ErrUnknownOutcome
 	case err != nil:
 		if a.cfg.Server.SharedDir != "" {
+			if errors.Is(err, codex.ErrQueuedDispatchUncertain) {
+				return engine.TurnOutcome{}, fmt.Errorf("%w: %v", engine.ErrQueuedDispatchUncertain, err)
+			}
 			return engine.TurnOutcome{CodexTurnID: res.TurnID}, fmt.Errorf("%w: %v", engine.ErrBackendUncertain, err)
 		}
 		// The server may still be running the turn (review M4): kill its
@@ -274,7 +296,9 @@ func (a *Agent) Run(ctx context.Context, req engine.TurnRequest, hooks engine.Tu
 		a.dropUnshared(req.ConvID)
 		return engine.TurnOutcome{CodexTurnID: res.TurnID, ResumeAfterInterruption: a.rememberStopped(req.ConvID, srv), Error: err.Error()}, fmt.Errorf("%w: %v", engine.ErrUnknownOutcome, err)
 	}
-	return outcome(res.TurnID, res.Status, res.Final, res.Err, res.Usage), nil
+	out := outcome(res.TurnID, res.Status, res.Final, res.Err, res.Usage)
+	out.RolloutPath = srv.Info(threadID).RolloutPath
+	return out, nil
 }
 
 func (a *Agent) notStarted(ctx context.Context, err error) (engine.TurnOutcome, error) {
@@ -574,12 +598,26 @@ func (a *Agent) ActivateGoal(ctx context.Context, convID int64, threadID, cwd, o
 		model, effort = engine.TurnSettings(engineModels(models), model, effort)
 	}
 	info := srv.Info(threadID)
+	shared := !a.ModelSwitchAllowed(convID)
+	if shared {
+		thread, err := srv.ThreadRead(ctx, threadID, false)
+		if err != nil {
+			return engine.GoalState{}, fmt.Errorf("could not read the shared thread: %w", err)
+		}
+		info.Model, info.Effort = thread.Model, thread.Effort
+	}
 	settingsDiffer := model != "" && model != info.Model || effort != "" && effort != info.Effort
 	alreadyActive := cur != nil && cur.Status == codex.GoalActive
-	if settingsDiffer && !a.ModelSwitchAllowed(convID) {
-		return engine.GoalState{}, fmt.Errorf("close the attached TUI before changing the goal's model settings")
+	sharedUpdate := settingsDiffer && shared
+	if sharedUpdate {
+		if alreadyActive {
+			return engine.GoalState{}, fmt.Errorf("pause the active goal before changing its shared model settings")
+		}
+		if err := a.applyIdleSharedSettings(ctx, convID, srv, threadID, model, effort); err != nil {
+			return engine.GoalState{}, fmt.Errorf("could not apply shared goal settings: %w", err)
+		}
 	}
-	if alreadyActive && settingsDiffer {
+	if alreadyActive && settingsDiffer && !sharedUpdate {
 		if _, err := pauseNativeGoal(ctx, srv, threadID); err != nil {
 			return engine.GoalState{}, err
 		}
@@ -589,12 +627,14 @@ func (a *Agent) ActivateGoal(ctx context.Context, convID int64, threadID, cwd, o
 			return engine.GoalState{}, err
 		}
 	}
-	if err := lease.Load(ctx, threadID); err != nil {
-		return engine.GoalState{}, err
-	}
-	if settingsDiffer {
-		if err := srv.ApplyThreadSettings(ctx, threadID, model, effort); err != nil {
-			return engine.GoalState{}, fmt.Errorf("could not apply model settings: %w", err)
+	if !sharedUpdate {
+		if err := lease.Load(ctx, threadID); err != nil {
+			return engine.GoalState{}, err
+		}
+		if settingsDiffer {
+			if err := srv.ApplyThreadSettings(ctx, threadID, model, effort); err != nil {
+				return engine.GoalState{}, fmt.Errorf("could not apply model settings: %w", err)
+			}
 		}
 	}
 	if alreadyActive && !settingsDiffer && objective == "" {
@@ -863,11 +903,64 @@ func (a *Agent) ApprovalWait(conv int64, thread, turn string) (waiting, unconfir
 
 func (*Agent) TranscriptProgress() bool { return true }
 
-// ModelSwitchAllowed excludes independently attached execution owners.
+// ModelSwitchAllowed reports whether the helper may interrupt and continue
+// work as part of a model switch.
 func (a *Agent) ModelSwitchAllowed(convID int64) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.attached[convID] == 0
+}
+
+// ApplyIdleSharedSettings only uses the already running app-server.
+func (a *Agent) ApplyIdleSharedSettings(ctx context.Context, convID int64, threadID, model, effort string) error {
+	return a.applyIdleSharedSettings(ctx, convID, a.pool.Peek(key(convID)), threadID, model, effort)
+}
+
+func (a *Agent) applyIdleSharedSettings(ctx context.Context, convID int64, srv *codex.Server, threadID, model, effort string) error {
+	a.mu.Lock()
+	attached, running := a.attached[convID] > 0, a.running[convID] != nil
+	a.mu.Unlock()
+	if !attached || srv == nil || threadID == "" {
+		return fmt.Errorf("the shared Codex thread is no longer attached")
+	}
+	info := srv.Info(threadID)
+	if !info.GoalKnown {
+		if _, err := srv.GoalGet(ctx, threadID); err != nil && !codex.IsGoalsUnavailable(err) {
+			return fmt.Errorf("could not confirm the shared goal state: %w", err)
+		}
+		info = srv.Info(threadID)
+	}
+	if running || info.Turn != "" || info.Goal != nil && info.Goal.Status == codex.GoalActive {
+		return fmt.Errorf("wait until this shared chat is idle and its goal is inactive")
+	}
+	// The helper may not be subscribed to a thread opened by the TUI.
+	// Read its live status and settings without resuming or subscribing.
+	thread, err := srv.ThreadRead(ctx, threadID, false)
+	if err != nil {
+		return fmt.Errorf("could not read the shared thread: %w", err)
+	}
+	if thread.Status.Type != "idle" {
+		return fmt.Errorf("wait until Codex confirms this shared chat is idle")
+	}
+	if thread.Model == "" || model == "" || effort == "" && thread.Effort != "" {
+		return fmt.Errorf("Codex did not provide the settings needed for a shared update")
+	}
+	if thread.Model == model && thread.Effort == effort {
+		return nil
+	}
+	// A native turn can start after the idle check. This RPC sets thread
+	// defaults and never interrupts or resubmits that turn.
+	if err := srv.UpdateThreadSettings(ctx, threadID, model, effort); err != nil {
+		return err
+	}
+	thread, err = srv.ThreadRead(ctx, threadID, false)
+	if err != nil {
+		return fmt.Errorf("could not confirm effective settings: %w", err)
+	}
+	if thread.Model != model || thread.Effort != effort {
+		return fmt.Errorf("Codex reported %q / %q after the update", thread.Model, thread.Effort)
+	}
+	return nil
 }
 
 func (a *Agent) rememberStopped(convID int64, srv *codex.Server) bool {

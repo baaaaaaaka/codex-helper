@@ -16,6 +16,20 @@ func (t *Tx) SourceByID(id int64) (TranscriptSource, bool, error) {
 	return one(t.row(`SELECT `+sourceCols+` FROM transcript_sources WHERE id = ?`, id), scanSource)
 }
 
+// AnswerSource finds the tracked rollout for this conversation and thread.
+// A second tracked copy would make the filename ambiguous.
+func (t *Tx) AnswerSource(conv int64, thread string) (string, error) {
+	rows, err := collect(func(s scanner) (string, error) {
+		var path string
+		err := s.Scan(&path)
+		return path, err
+	})(t.rows(`SELECT path FROM transcript_sources WHERE conv_id=? AND thread_id=? AND state='tracking' LIMIT 2`, conv, thread))
+	if err != nil || len(rows) != 1 {
+		return "", err
+	}
+	return rows[0], nil
+}
+
 // UpsertSource inserts a source (with its initial offset) or updates the
 // metadata of an existing one: thread, conversation, state and the observed
 // size/mtime/inode. It never moves an existing offset; use AdvanceSource.

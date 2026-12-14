@@ -5,6 +5,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,5 +49,36 @@ func TestRunnerSweepChecksOnlyConversationsWithAQueuedTurn(t *testing.T) {
 	}
 	if got := e.takeDirty(false); len(got) != 0 {
 		t.Fatalf("wake without marks checks %v", got)
+	}
+}
+
+func TestQueuedDispatchUncertainPausesWithoutDisconnectNotice(t *testing.T) {
+	r := newRig(t)
+	r.ag.mu.Lock()
+	r.ag.outcome = func(TurnRequest) (TurnOutcome, error) {
+		return TurnOutcome{}, ErrQueuedDispatchUncertain
+	}
+	r.ag.mu.Unlock()
+	work := r.newWork(t.TempDir())
+	r.ch.PostUser(work, "helper queue queued dispatch probe")
+	r.wait("queued dispatch uncertainty notice", func() bool {
+		for _, msg := range r.ch.Messages(work) {
+			if strings.Contains(msg.Text, "Codex accepted your request into its queue, but the helper could not verify whether it started") {
+				return true
+			}
+		}
+		return false
+	})
+	convs, err := r.st.Conversations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, conv := range convs {
+		if conv.ExtChatID == work && conv.PausedReason != "shared backend queued dispatch unknown" {
+			t.Fatalf("unexpected pause reason %q", conv.PausedReason)
+		}
+	}
+	if calls := r.ag.calls("queued dispatch probe"); calls != 1 {
+		t.Fatalf("ran the request %d times", calls)
 	}
 }

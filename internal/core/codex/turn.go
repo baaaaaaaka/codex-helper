@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,8 @@ type TurnResult struct {
 // and must not block for long.
 type TurnHooks struct {
 	TurnChanged func() // start/completion notifications, not token deltas
+	// ReloadMissingThread runs once after an explicit pre-admission rejection.
+	ReloadMissingThread func(context.Context) error
 	// Started is called once turn/start was accepted.
 	Started func(turnID string)
 	// Progress receives commentary agent messages.
@@ -297,12 +300,8 @@ func (s *Server) RunTurn(ctx context.Context, p TurnStartParams, poll time.Durat
 	})
 	defer unsub()
 
-	id, err := s.submitTurn(ctx, p, dispatched)
+	id, err := s.submitTurn(ctx, p, dispatched, hooks.ReloadMissingThread)
 	if err != nil {
-		var re *RPCError
-		if errors.As(err, &re) {
-			return TurnResult{}, &ErrNotStarted{Err: err}
-		}
 		return TurnResult{}, err
 	}
 	mu.Lock()
@@ -399,17 +398,45 @@ func (s *Server) turnByID(ctx context.Context, threadID, turnID string) (Turn, b
 // ErrQueueCancelled means a queued input was removed before dispatch.
 var ErrQueueCancelled = errors.New("codex: queued input cancelled")
 
-func (s *Server) submitTurn(ctx context.Context, p TurnStartParams, dispatched <-chan string) (string, error) {
-	if !p.Queue {
-		return s.TurnStart(ctx, p)
+// ErrQueuedDispatchUncertain means Codex accepted the input but subsequent
+// queries could not determine whether it was dispatched.
+var ErrQueuedDispatchUncertain = errors.New("codex: could not verify queued dispatch")
+
+func (s *Server) submitTurn(ctx context.Context, p TurnStartParams, dispatched <-chan string, reload func(context.Context) error) (string, error) {
+	admit := func() (string, error) {
+		if !p.Queue {
+			return s.TurnStart(ctx, p)
+		}
+		// The queue uses the current session settings, as does native TUI Tab.
+		if err := s.UpdateThreadSettings(ctx, p.ThreadID, p.Model, p.Effort); err != nil {
+			return "", &ErrNotStarted{Err: err}
+		}
+		return s.QueueAdd(ctx, p)
 	}
-	// The queue uses the current session settings, as does native TUI Tab.
-	if err := s.UpdateThreadSettings(ctx, p.ThreadID, p.Model, p.Effort); err != nil {
-		return "", &ErrNotStarted{Err: err}
+	id, err := admit()
+	var rpc *RPCError
+	if reload != nil && ctx.Err() == nil && errors.As(err, &rpc) &&
+		rpc.Code == -32600 && rpc.Message == "thread not found: "+p.ThreadID {
+		if err := reload(ctx); err != nil {
+			if errors.Is(err, ErrQueueCancelled) {
+				return "", err
+			}
+			return "", &ErrNotStarted{Err: err}
+		}
+		if err := ctx.Err(); err != nil {
+			return "", &ErrNotStarted{Err: err}
+		}
+		id, err = admit()
 	}
-	id, err := s.QueueAdd(ctx, p)
 	if err != nil {
+		var rejected *ErrNotStarted
+		if !errors.As(err, &rejected) && errors.As(err, &rpc) {
+			err = &ErrNotStarted{Err: err}
+		}
 		return "", err
+	}
+	if !p.Queue {
+		return id, nil
 	}
 	if p.Queued != nil {
 		p.Queued(id)
@@ -422,7 +449,13 @@ func (s *Server) submitTurn(ctx context.Context, p TurnStartParams, dispatched <
 			return "", err
 		}
 	}
-	tick := time.NewTicker(5 * time.Second)
+	return s.waitQueuedDispatch(ctx, p, dispatched, 5*time.Second)
+}
+
+func (s *Server) waitQueuedDispatch(ctx context.Context, p TurnStartParams, dispatched <-chan string, poll time.Duration) (string, error) {
+	const maxConsecutiveFailures = 3
+	failures := 0
+	tick := time.NewTicker(poll)
 	defer tick.Stop()
 	for {
 		select {
@@ -435,28 +468,54 @@ func (s *Server) submitTurn(ctx context.Context, p TurnStartParams, dispatched <
 		case <-s.fault:
 			return "", ErrExited
 		case <-tick.C:
-			// While waiting, inspect only the queue, not previous tasks' large
-			// tool results. History is needed only if dispatch wasn't observed.
-			queued, err := s.queuedInput(ctx, p.ThreadID, p.ClientID)
-			if err != nil {
-				return "", err
-			}
-			if queued != "" {
+			check, cancel := context.WithTimeout(ctx, 5*time.Second)
+			turn, err := s.observeQueuedDispatch(check, p.ThreadID, p.ClientID)
+			cancel()
+			if err == nil {
+				failures = 0
+				if turn != "" {
+					return turn, nil
+				}
 				continue
 			}
-			// Recovery from a missed event uses a bounded recent window. Never
-			// re-add an input because a response or notification was lost.
-			turns, err := s.RecentTurns(ctx, p.ThreadID, 5)
-			if err != nil {
+			if errors.Is(err, ErrExited) {
 				return "", err
 			}
-			for _, t := range turns {
-				for _, it := range t.Items {
-					if it.Type == "userMessage" && it.ClientID == p.ClientID {
-						return t.ID, nil
-					}
-				}
+			failures++
+			if failures < maxConsecutiveFailures {
+				continue
+			}
+			// An event can arrive while a query is in flight.
+			select {
+			case turn := <-dispatched:
+				return turn, nil
+			case <-p.QueueCancelled:
+				return "", ErrQueueCancelled
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-s.fault:
+				return "", ErrExited
+			default:
+				return "", fmt.Errorf("%w: %v", ErrQueuedDispatchUncertain, err)
 			}
 		}
 	}
+}
+
+func (s *Server) observeQueuedDispatch(ctx context.Context, threadID, clientID string) (string, error) {
+	// Consult recent history only when the original input is no longer queued.
+	queued, err := s.queuedInput(ctx, threadID, clientID)
+	if err != nil || queued != "" {
+		return "", err
+	}
+	turns, err := s.RecentTurns(ctx, threadID, 5)
+	if err != nil {
+		return "", err
+	}
+	for _, turn := range turns {
+		if turn.HasClientID(clientID) {
+			return turn.ID, nil
+		}
+	}
+	return "", nil
 }

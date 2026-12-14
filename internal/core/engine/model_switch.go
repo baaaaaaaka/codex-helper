@@ -59,7 +59,7 @@ func pendingSettings(tx *store.Tx, conv int64, control bool) (bool, error) {
 	return false, nil
 }
 
-func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, model, modelSrc, effort, effortSrc, text string) {
+func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, model, modelSrc, effort, effortSrc, text, continuationNote string) {
 	ga, hasGoals := e.ag.(GoalAgent)
 	info := e.turnInfo(c.cs.id)
 	goalActive := false
@@ -81,10 +81,32 @@ func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, mo
 		e.wakeRunner(c.cs.id)
 		return
 	}
+	shared := false
 	if guard, ok := e.ag.(interface{ ModelSwitchAllowed(int64) bool }); ok && !guard.ModelSwitchAllowed(c.cs.id) {
-		e.reply(j, "Close the attached TUI before switching this chat's model settings.", nil)
-		e.wakeRunner(c.cs.id)
-		return
+		apply, ok := e.ag.(interface {
+			ApplyIdleSharedSettings(context.Context, int64, string, string, string) error
+		})
+		if !ok || goalActive {
+			e.reply(j, "Close the attached TUI before switching this chat's model settings.", nil)
+			e.wakeRunner(c.cs.id)
+			return
+		}
+		if err := e.idleSharedSettings(c.cs); err != nil {
+			e.reply(j, "Model settings were not changed: "+userError(err.Error()), nil)
+			return
+		}
+		modelID, reasoning := TurnSettings(c.models, model, effort)
+		call, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := apply.ApplyIdleSharedSettings(call, c.cs.id, c.th.ThreadID, modelID, reasoning)
+		cancel()
+		if err != nil {
+			e.reply(j, "Could not confirm shared model settings: "+userError(err.Error()), nil)
+			return
+		}
+		shared = true
+	}
+	if !shared {
+		text += continuationNote
 	}
 	var goalNotice string
 	if goalActive {
@@ -149,6 +171,9 @@ func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, mo
 				return "", err
 			}
 		}
+		if shared {
+			return text + "\nCodex confirmed the shared settings. A request submitted during the switch can still use its original settings.", nil
+		}
 		if goalActive {
 			cur, _, err := tx.GoalControl(c.cs.id)
 			if err != nil {
@@ -187,6 +212,34 @@ func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, mo
 		e.mu.Unlock()
 	}
 	e.wakeRunner(c.cs.id)
+}
+
+// The admitted settings command already holds later Teams starts. Check for
+// work that was admitted earlier, including unconfirmed starts and handoffs.
+func (e *Engine) idleSharedSettings(cs *convState) error {
+	e.mu.Lock()
+	busy := cs.running != nil || cs.paused || !e.readyLocked(cs)
+	e.mu.Unlock()
+	if busy {
+		return errors.New("wait until this shared chat is idle")
+	}
+	return e.st.Read(func(tx *store.Tx) error {
+		if _, switching, err := tx.ModelSwitch(cs.id); err != nil {
+			return err
+		} else if switching {
+			return errors.New("wait for the previous model switch to finish")
+		}
+		turns, err := tx.OpenTurnsOf(cs.id)
+		if err != nil {
+			return err
+		}
+		for _, turn := range turns {
+			if turn.State != store.TurnQueued || turn.ResumeFrom != 0 || turn.RetryDeadline != 0 {
+				return errors.New("wait until this shared chat is idle")
+			}
+		}
+		return nil
+	})
 }
 
 // tryModelSwitch interrupts only the pinned run. Unlike user cancellation it

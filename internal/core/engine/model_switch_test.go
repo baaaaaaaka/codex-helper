@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -73,6 +74,82 @@ var switchModels = []Model{
 	{ID: "model-a", DisplayName: "Model A", Default: true, Effort: "medium", Efforts: []string{"low", "medium", "high"}},
 	{ID: "model-b", DisplayName: "Model B", Effort: "low", Efforts: []string{"low", "high"}},
 	{ID: "model-c", DisplayName: "Model C", Effort: "medium", Efforts: []string{"medium", "high"}},
+}
+
+type sharedSwitchTestAgent struct {
+	*switchTestAgent
+	updates chan TurnRequest
+	confirm chan error
+}
+
+func (*sharedSwitchTestAgent) ModelSwitchAllowed(int64) bool { return false }
+
+func (a *sharedSwitchTestAgent) ApplyIdleSharedSettings(ctx context.Context, _ int64, threadID, model, effort string) error {
+	a.updates <- TurnRequest{ThreadID: threadID, Model: model, Effort: effort}
+	select {
+	case err := <-a.confirm:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestIdleSharedModelSwitchHoldsLaterInputForConfirmation(t *testing.T) {
+	for _, confirm := range []bool{true, false} {
+		t.Run(fmt.Sprintf("confirmed=%v", confirm), func(t *testing.T) {
+			a := &sharedSwitchTestAgent{
+				switchTestAgent: &switchTestAgent{fakeAgent: newAgent()},
+				updates:         make(chan TurnRequest, 1),
+				confirm:         make(chan error, 1),
+			}
+			r := newRig(t, func(c *Config) { c.Agent = a })
+			r.ag = a.fakeAgent
+			work := r.newWork(t.TempDir())
+			r.ch.PostUser(work, "first task")
+			r.wait("first task complete", func() bool { return len(r.own(work, "ANSWER to first task")) == 1 })
+			r.ch.PostUser(work, "model use model-b high")
+			var update TurnRequest
+			select {
+			case update = <-a.updates:
+			case <-time.After(5 * time.Second):
+				t.Fatal("settings were not sent to the shared agent")
+			}
+			if update.ThreadID == "" || update.Model != "model-b" || update.Effort != "high" {
+				t.Fatalf("unexpected shared settings request: %+v", update)
+			}
+			r.ch.PostUser(work, "later task")
+			r.e.mu.Lock()
+			convID := r.e.byChat[work]
+			r.e.mu.Unlock()
+			r.wait("later input admitted", func() bool {
+				var turns []store.Turn
+				if err := r.st.Read(func(tx *store.Tx) (err error) {
+					turns, err = tx.OpenTurnsOf(convID)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return len(turns) > 0 || len(a.runLog()) > 1
+			})
+			if len(a.runLog()) != 1 {
+				t.Fatal("later input started before shared settings were confirmed")
+			}
+			notice, wantModel, wantEffort := "Codex confirmed the shared settings.", "model-b", "high"
+			if confirm {
+				a.confirm <- nil
+			} else {
+				a.confirm <- errors.New("settings update unconfirmed")
+				notice = "Could not confirm shared model settings"
+				wantModel, wantEffort = a.runLog()[0].Model, a.runLog()[0].Effort
+			}
+			r.wait("shared switch outcome", func() bool { return len(r.own(work, notice)) == 1 })
+			r.wait("later input answered", func() bool { return len(r.own(work, "ANSWER to later task")) == 1 })
+			runs := a.runLog()
+			if len(runs) != 2 || runs[1].Model != wantModel || runs[1].Effort != wantEffort || a.interrupts.Load() != 0 {
+				t.Fatalf("unexpected execution after shared switch: %+v", runs)
+			}
+		})
+	}
 }
 
 func TestModelAndEffortParsing(t *testing.T) {

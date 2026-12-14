@@ -98,6 +98,15 @@ func (l *Lease) Load(ctx context.Context, threadID string) error {
 	if ok {
 		return nil
 	}
+	return l.Reload(ctx, threadID)
+}
+
+// Reload resumes the same thread after the server reports it is no longer
+// loaded. A failed resume must clear the pool's previous assumption.
+func (l *Lease) Reload(ctx context.Context, threadID string) error {
+	l.p.mu.Lock()
+	delete(l.e.loaded, threadID)
+	l.p.mu.Unlock()
 	if _, err := l.e.srv.ThreadResume(ctx, threadID); err != nil {
 		return err
 	}

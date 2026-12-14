@@ -26,7 +26,11 @@ type Thread struct {
 	Preview    string `json:"preview"`
 	ForkedFrom string `json:"forkedFromId"`
 	Model      string `json:"model"`
-	Turns      []Turn `json:"turns"`
+	Effort     string `json:"reasoningEffort"`
+	Status     struct {
+		Type string `json:"type"`
+	} `json:"status"`
+	Turns []Turn `json:"turns"`
 }
 
 // Turn is a v2 Turn.

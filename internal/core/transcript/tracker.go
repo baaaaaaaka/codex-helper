@@ -39,10 +39,11 @@ type Output struct {
 	Text           string
 	Time           time.Time
 	TurnID         string
-	End            int64     // end offset of the record
-	Info           Info      // the thread's goal and settings when the record was released
-	Schedule       *Schedule // native evidence for this input only
-	line           int64     // 1-based line of the record (ids of id-less records)
+	End            int64       // end offset of the record
+	Info           Info        // the thread's goal and settings when the record was released
+	AnswerModel    AnswerModel // model evidence belonging to this output's native turn
+	Schedule       *Schedule   // native evidence for this input only
+	line           int64       // 1-based line of the record (ids of id-less records)
 	start          int64
 }
 
@@ -137,6 +138,7 @@ func (t *Tracker) stamp(out []Output, from int) {
 }
 
 type openTurn struct {
+	model           AnswerModel
 	goalTriggered   bool
 	scheduled       bool // native attribution applies to the initial prompt only
 	id              string
@@ -158,6 +160,13 @@ type openTurn struct {
 	prompted, early bool
 	pending         []Output
 	fallback        map[OutputKind]int64
+}
+
+func (tr *openTurn) answerModel(turn string) AnswerModel {
+	if tr == nil || (turn != "" && turn != tr.id) {
+		return AnswerModel{}
+	}
+	return tr.model
 }
 
 type heldCompact struct {
@@ -371,6 +380,7 @@ func (t *Tracker) apply(out []Output, ev Event, l Line) []Output {
 		}
 	case KindTurnStarted:
 		if t.turn != nil && ev.TurnID != "" && t.turn.id == ev.TurnID {
+			t.turn.model.observe(ev)
 			t.turn.goalTriggered = t.turn.goalTriggered || ev.GoalTriggered
 			t.turn.scheduled = t.turn.scheduled || ev.Schedule != nil
 			return out // turn_context after task_started
@@ -378,6 +388,7 @@ func (t *Tracker) apply(out []Output, ev Event, l Line) []Output {
 		out = t.end(out)
 		t.turn = &openTurn{goalTriggered: ev.GoalTriggered, id: ev.TurnID, started: true, start: l.Off, startLine: t.line - 1,
 			teams: ev.TurnID != "" && t.skip("", ev.TurnID), scheduled: ev.Schedule != nil}
+		t.turn.model.observe(ev)
 	case KindUserMessage:
 		text := strings.TrimSpace(ev.Text)
 		if text == "" || ev.Schedule == nil && IsBoilerplate(text) {
@@ -465,7 +476,7 @@ func (t *Tracker) apply(out []Output, ev Event, l Line) []Output {
 			if t.turn == nil {
 				t.turn = &openTurn{}
 			}
-			t.turn.unphased = &Output{RecordID: ev.RecordID, Kind: OutputStatus, Text: text, Time: ev.Time, End: l.End, line: t.line, start: l.Off}
+			t.turn.unphased = &Output{RecordID: ev.RecordID, Kind: OutputStatus, Text: text, Time: ev.Time, End: l.End, line: t.line, start: l.Off, AnswerModel: t.turn.answerModel(ev.TurnID)}
 			return out
 		default:
 			return out
@@ -489,7 +500,7 @@ func (t *Tracker) apply(out []Output, ev Event, l Line) []Output {
 		tr.finalSeen, tr.decided = true, true
 		out = t.flush(out)
 		if !tr.teams || l.End <= t.keep {
-			out = append(out, resolve(Output{RecordID: ev.RecordID, Kind: OutputFinal, Text: text, Time: ev.Time, End: l.End, line: t.line, start: l.Off}, tr))
+			out = append(out, resolve(Output{RecordID: ev.RecordID, Kind: OutputFinal, Text: text, Time: ev.Time, End: l.End, line: t.line, start: l.Off, AnswerModel: tr.answerModel(ev.TurnID)}, tr))
 		}
 	case KindCompact:
 		out = t.flushUnphased(out, false)
@@ -526,9 +537,13 @@ func (t *Tracker) apply(out []Output, ev Event, l Line) []Output {
 		// read and that had no final_answer item: a scan that began
 		// mid-turn usually begins right after the delivered final.
 		if final := strings.TrimSpace(StripMemCitations(ev.Text)); tr.started && !tr.finalSeen && (!tr.teams || l.End <= t.keep) && final != "" && final != tr.lastAsync {
-			out = append(out, resolve(Output{Kind: OutputFinal, Text: final, Time: ev.Time, End: l.End, line: t.line, start: l.Off}, tr))
+			out = append(out, resolve(Output{Kind: OutputFinal, Text: final, Time: ev.Time, End: l.End, line: t.line, start: l.Off, AnswerModel: tr.answerModel(ev.TurnID)}, tr))
 		}
+		n := len(out)
 		out = t.progressEnd(out, tr, l.End)
+		if len(out) > n && ev.TurnID != "" && ev.TurnID == tr.id {
+			out[n].AnswerModel = tr.model
+		}
 		t.turn, t.prev = nil, tr
 	case KindTurnAborted:
 		tr := t.turn

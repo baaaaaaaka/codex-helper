@@ -240,6 +240,21 @@ func TestRealCodexGoalSwitchAndPause(t *testing.T) {
 			t.Fatalf("request did not stop: %v", ctx.Err())
 		}
 	}
+	waitTurn := func() string {
+		t.Helper()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			if turn := a.Info(1, thread.ID).NativeTurn; turn != "" {
+				return turn
+			}
+			select {
+			case <-tick.C:
+			case <-ctx.Done():
+				t.Fatal("did not observe native goal turn:", ctx.Err())
+			}
+		}
+	}
 	const objective = "Preserve this goal across settings changes"
 	start := func(objective, model, effort string) engine.GoalState {
 		t.Helper()
@@ -251,11 +266,11 @@ func TestRealCodexGoalSwitchAndPause(t *testing.T) {
 	}
 	initial := start(objective, "old-goal-model", "low")
 	first := nextCall("old-goal-model", "low")
-	firstTurn := a.Info(1, thread.ID).NativeTurn
+	firstTurn := waitTurn()
 	switched := start("", "new-goal-model", "high")
 	waitStopped(first)
 	second := nextCall("new-goal-model", "high")
-	secondTurn := a.Info(1, thread.ID).NativeTurn
+	secondTurn := waitTurn()
 	if firstTurn == "" || secondTurn == "" || firstTurn == secondTurn ||
 		switched.Objective != initial.Objective || switched.CreatedAt != initial.CreatedAt {
 		t.Fatalf("switch replaced the goal or reused the old turn: %+v -> %+v, %s -> %s", initial, switched, firstTurn, secondTurn)
@@ -267,12 +282,28 @@ func TestRealCodexGoalSwitchAndPause(t *testing.T) {
 	if state := a.Info(1, thread.ID); state.SelfTurn || state.Goal.State.Status != engine.GoalPaused {
 		t.Fatalf("pause returned with a running goal: %+v", state)
 	}
+	// Exercise the adapter's attached policy with real goal RPCs. The native
+	// TUI acceptance test separately exercises the actual attachment transport.
+	a.mu.Lock()
+	a.attached[1]++
+	a.mu.Unlock()
 	start("", "resumed-goal-model", "medium")
 	third := nextCall("resumed-goal-model", "medium")
-	if _, err := a.StopGoal(ctx, 1, thread.ID, home, a.Info(1, thread.ID).NativeTurn, true); err != nil {
+	if _, err := a.ActivateGoal(ctx, 1, thread.ID, home, "", "other-goal-model", "high"); err == nil {
+		t.Fatal("switched an active shared goal")
+	}
+	select {
+	case <-third.Stopped:
+		t.Fatal("rejected change stopped the active shared goal")
+	default:
+	}
+	if _, err := a.StopGoal(ctx, 1, thread.ID, home, waitTurn(), true); err != nil {
 		t.Fatal(err)
 	}
 	waitStopped(third)
+	a.mu.Lock()
+	delete(a.attached, 1)
+	a.mu.Unlock()
 
 	// Reopen a persisted active goal on a cold server. Its first request must
 	// already have the new settings because thread/resume can start it.
@@ -288,7 +319,7 @@ func TestRealCodexGoalSwitchAndPause(t *testing.T) {
 	seed.Kill()
 	start("", "cold-goal-model", "high")
 	cold := nextCall("cold-goal-model", "high")
-	if _, err := a.StopGoal(ctx, 1, thread.ID, home, a.Info(1, thread.ID).NativeTurn, true); err != nil {
+	if _, err := a.StopGoal(ctx, 1, thread.ID, home, waitTurn(), true); err != nil {
 		t.Fatal(err)
 	}
 	waitStopped(cold)

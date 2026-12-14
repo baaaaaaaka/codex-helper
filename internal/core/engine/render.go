@@ -165,7 +165,9 @@ func infoNotes(info TurnInfo, answer bool) []channel.Note {
 			Label: goalLabel(info.Goal), Text: shortLine(strings.Join(strings.Fields(g), " "), goalNoteMax),
 		})
 	}
-	if answer && strings.TrimSpace(info.Model) != "" {
+	if answer && strings.TrimSpace(info.Model) == "" {
+		out = append(out, channel.Note{Label: labelHelper, Text: "model - unknown"})
+	} else if answer {
 		effort := strings.TrimSpace(info.Effort)
 		if effort == "" {
 			effort = "default"

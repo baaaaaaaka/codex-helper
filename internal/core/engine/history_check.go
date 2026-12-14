@@ -68,7 +68,7 @@ var (
 	reHistoryFooter = regexp.MustCompile(`\W*Helper\s*:\W*Codex finished responding\W*$`)
 	// reHistoryNote: a closing line before the footer (render.go
 	// infoNotes): the active goal, the model line.
-	reHistoryNote = regexp.MustCompile(`^\W*(?:Active goal\s*:|Helper\s*:\s*model - .*, effort - .*, tier - )`)
+	reHistoryNote = regexp.MustCompile(`^\W*(?:Active goal\s*:|Helper\s*:\s*model - (?:.*, effort - .*, tier - |unknown\s*$))`)
 )
 
 // stripHistoryNotes removes the closing note lines at the end of text.

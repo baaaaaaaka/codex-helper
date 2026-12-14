@@ -145,11 +145,28 @@ func (a recordedAgent) Run(ctx context.Context, req TurnRequest, h TurnHooks) (T
 	}
 	out, err := a.fakeAgent.Run(ctx, req, h)
 	if w != nil {
+		out.RolloutPath = w.Path
 		if x := w.FinishTurn(open, rollout.Turn{Answer: out.Final, Aborted: out.Status != StatusCompleted}); x != nil {
 			panic(x)
 		}
 	}
 	return out, err
+}
+
+func TestTeamsAnswerModelWhenMirrorHasNotReadRollout(t *testing.T) {
+	sessions := t.TempDir()
+	r := newRig(t, func(c *Config) {
+		// The runner sees the rollout path in the native response even before
+		// discovery. Disable the mirror so this necessarily uses that path.
+		c.SessionsDir = ""
+		c.Agent = recordedAgent{c.Agent.(*fakeAgent), sessions}
+	})
+	work := r.newWork(t.TempDir())
+	r.ch.PostUser(work, "show the answer model")
+	r.wait("answer model", func() bool { return len(r.own(work, "ANSWER to show the answer model")) == 1 })
+	if ans := lastOwn(r, work, "ANSWER to show the answer model"); !strings.Contains(ans, "model - gpt-5-codex, effort - medium") {
+		t.Fatalf("answer did not use the model from its own native turn: %s", ans)
+	}
 }
 
 func TestTranscriptProgressOver100OrderedUnderThrottleAndInGroup(t *testing.T) {
@@ -549,6 +566,9 @@ func TestRestartRecoversAcceptanceBeforeTranscriptBarrier(t *testing.T) {
 	r.stop() // The accepted native id is still absent from the local turn.
 	r.start()
 	r.wait("reconciled answer after complete transcript", func() bool { return len(r.own(work, "early native answer")) == 1 })
+	if ans := lastOwn(r, work, "early native answer"); !strings.Contains(ans, "model - gpt-5-codex, effort - medium") {
+		t.Fatalf("reconciled answer lost native turn metadata: %s", ans)
+	}
 	if len(r.own(work, "early progress")) != 1 {
 		t.Fatal("acceptance recovery lost commentary or duplicated it")
 	}
