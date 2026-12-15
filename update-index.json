@@ -1,6 +1,47 @@
 {
-  "generated_at": "2026-12-11T01:57:07Z",
+  "generated_at": "2026-12-15T06:11:33Z",
   "releases": [
+    {
+      "assets": [
+        {
+          "name": "README.md"
+        },
+        {
+          "name": "checksums.txt"
+        },
+        {
+          "name": "codex-proxy_0.1.26-rc.1_darwin_amd64"
+        },
+        {
+          "name": "codex-proxy_0.1.26-rc.1_darwin_arm64"
+        },
+        {
+          "name": "codex-proxy_0.1.26-rc.1_linux_amd64"
+        },
+        {
+          "name": "codex-proxy_0.1.26-rc.1_windows_amd64.exe"
+        },
+        {
+          "name": "install.ps1"
+        },
+        {
+          "name": "install.sh"
+        },
+        {
+          "name": "teams-auth-bootstrap.ps1"
+        },
+        {
+          "name": "teams-auth-bootstrap.sh"
+        }
+      ],
+      "draft": false,
+      "name": "v0.1.26-rc.1",
+      "prerelease": true,
+      "priority": "p2",
+      "published_at": "2026-12-14T13:23:57Z",
+      "tag_name": "v0.1.26-rc.1",
+      "version": "0.1.26-rc.1"
+    },
     {
       "assets": [
         {
@@ -4059,47 +4100,6 @@
       "published_at": "2026-08-22T12:57:29Z",
       "tag_name": "v0.1.22-rc.21",
       "version": "0.1.22-rc.21"
-    },
-    {
-      "assets": [
-        {
-          "name": "README.md"
-        },
-        {
-          "name": "checksums.txt"
-        },
-        {
-          "name": "codex-proxy_0.1.22-rc.20_darwin_amd64"
-        },
-        {
-          "name": "codex-proxy_0.1.22-rc.20_darwin_arm64"
-        },
-        {
-          "name": "codex-proxy_0.1.22-rc.20_linux_amd64"
-        },
-        {
-          "name": "codex-proxy_0.1.22-rc.20_windows_amd64.exe"
-        },
-        {
-          "name": "install.ps1"
-        },
-        {
-          "name": "install.sh"
-        },
-        {
-          "name": "teams-auth-bootstrap.ps1"
-        },
-        {
-          "name": "teams-auth-bootstrap.sh"
-        }
-      ],
-      "draft": false,
-      "name": "v0.1.22-rc.20",
-      "prerelease": true,
-      "priority": "p2",
-      "published_at": "2026-08-21T18:01:32Z",
-      "tag_name": "v0.1.22-rc.20",
-      "version": "0.1.22-rc.20"
     }
   ],
   "repo": "baaaaaaaka/codex-helper",
