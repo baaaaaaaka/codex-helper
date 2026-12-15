@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -228,11 +229,13 @@ class CIHelperScriptTests(unittest.TestCase):
     def test_historical_updater_runs_before_publication_on_every_native_os(self) -> None:
         ci = (WORKFLOW_DIR / "ci.yml").read_text(encoding="utf-8")
         release = (WORKFLOW_DIR / "release.yml").read_text(encoding="utf-8")
-        for workflow in (ci, release):
-            self.assertIn("windows-2022", workflow)
-            self.assertIn("windows-2025", workflow)
-            self.assertIn("macos-15", workflow)
-            self.assertIn("test_tui_update_safety.sh", workflow)
+        for workflow, job_id in ((ci, "tui-update-safety"), (release, "tui-update-smoke")):
+            job = workflow.split(f"\n  {job_id}:\n", 1)[1]
+            job = re.split(r"\n  \S", job, maxsplit=1)[0]
+            self.assertIn("windows-2022", job)
+            self.assertIn("windows-2025", job)
+            self.assertIn("macos-latest", job)
+            self.assertIn("test_tui_update_safety.sh", job)
         owner = (CI_DIR / "test_tui_update_safety.sh").read_text(encoding="utf-8")
         self.assertIn("bash scripts/ci/test_legacy_upgrade.sh", owner)
         driver = (CI_DIR / "test_legacy_upgrade.sh").read_text(encoding="utf-8")

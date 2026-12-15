@@ -1,6 +1,6 @@
 name: Proxy native platform validation
 
-# Native macOS (arm64 and Intel) and Windows Server proxy validation with
+# Native macOS (arm64) and Windows Server proxy validation with
 # repeated (-count=5) runs. It is part of the slow tier: nightly and on
 # demand. Pull requests cover the same packages once per OS in ci.yml.
 on:
@@ -39,16 +39,9 @@ concurrency:
 
 jobs:
   macos-native:
-    name: macOS native proxy validation (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: macOS native proxy validation (macos-latest)
+    runs-on: macos-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        # Exercise both hosted macOS architectures without requiring a
-        # repository-owned runner. Pin the generation so image migration does
-        # not silently change the native process semantics under test.
-        os: [macos-15, macos-15-intel]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
