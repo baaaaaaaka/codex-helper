@@ -240,6 +240,12 @@ jobs:
           & "$bin\clang++.exe" --version
           if ($LASTEXITCODE -ne 0) { throw 'Could not run the downloaded Clang' }
           Add-Content $env:GITHUB_ENV "ASR_LLVM_BIN=$($bin.Replace('\', '/'))"
+      - name: Backport llama.cpp Clang compatibility (b9437 Windows x64)
+        if: matrix.arch == 'x64' && env.LLAMA_COMMIT == 'aa46bda89b9a8378ae76bb15fc2ce2f571f0983c'
+        shell: bash
+        run: |
+          git -C src apply ../scripts/ci/llama-asr-clang-prefetch.patch
+          echo 'ASR_LLAMA_PATCH=llama-asr-clang-prefetch.patch' >> "$GITHUB_ENV"
       - name: Install Vulkan SDK (build only; not shipped)
         if: matrix.arch == 'x64'
         run: |
@@ -268,6 +274,10 @@ jobs:
           if (Test-Path "$dst\ggml-vulkan.dll") { Move-Item "$dst\ggml-vulkan.dll" "$dst\gpu\" }
           if (-not (Get-ChildItem "$dst\gpu")) { Remove-Item "$dst\gpu" }
           Copy-Item src\LICENSE "$dst\LICENSE-llama.cpp"
+          if ($env:ASR_LLVM_BIN) {
+            & "$env:ASR_LLVM_BIN/clang++.exe" --version | Set-Content "$dst\BUILDINFO.txt"
+          }
+          if ($env:ASR_LLAMA_PATCH) { Add-Content "$dst\BUILDINFO.txt" "llama.cpp patch: $env:ASR_LLAMA_PATCH" }
           # The VC++ runtime (redistributable) next to llama-server, so a
           # machine without the VC++ Redistributable installed runs it too.
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
