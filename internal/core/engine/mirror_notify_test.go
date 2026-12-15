@@ -123,7 +123,8 @@ func TestCatchUpFinalsDoNotNotify(t *testing.T) {
 	}
 	r.start()
 	local := r.localChat()
-	r.wait("catch-up mirrored", func() bool { return len(r.own(local, "answer old two")) == 1 })
+	// Catch-up writes several outbox records under the race detector.
+	r.waitFor("catch-up mirrored", 30*time.Second, func() bool { return len(r.own(local, "answer old two")) == 1 })
 	time.Sleep(time.Second)
 	if n := r.mentionsCovered(ctl); n != 0 {
 		t.Fatalf("catch-up finals notified (%d)", n)
