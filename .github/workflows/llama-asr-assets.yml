@@ -192,7 +192,7 @@ jobs:
         include:
           # x64: every CPU variant (loaded at run time) plus the Vulkan plugin,
           # which is kept in gpu/ and only loaded when the helper asks for the GPU.
-          - { arch: x64, runner: windows-2025, vcvars: x64, msystem: UCRT64, msys: mingw-w64-ucrt-x86_64-gcc, cmake: "-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON" }
+          - { arch: x64, runner: windows-2025, vcvars: x64, msystem: UCRT64, msys: mingw-w64-ucrt-x86_64-gcc, cmake: '-DCMAKE_C_COMPILER="%ASR_LLVM_BIN%/clang.exe" -DCMAKE_CXX_COMPILER="%ASR_LLVM_BIN%/clang++.exe" -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON' }
           # arm64: built natively so it can be smoke-tested; armv8.2-a instead of
           # upstream's armv8.7-a so first-generation Windows-on-ARM devices work.
           - { arch: arm64, runner: windows-11-arm, vcvars: arm64, msystem: CLANGARM64, msys: mingw-w64-clang-aarch64-clang, cmake: "-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER_TARGET=arm64-pc-windows-msvc -DCMAKE_CXX_COMPILER_TARGET=arm64-pc-windows-msvc -DCMAKE_C_FLAGS=-march=armv8.2-a -DCMAKE_CXX_FLAGS=-march=armv8.2-a" }
@@ -207,6 +207,39 @@ jobs:
           scripts/ci/ffmpeg-fetch-source.sh ffmpeg-src
       - name: Install Ninja
         run: choco install ninja -y --no-progress
+      - name: Download latest stable LLVM (Windows x64)
+        if: matrix.arch == 'x64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $releaseJson = gh api repos/llvm/llvm-project/releases/latest
+          if ($LASTEXITCODE -ne 0) { throw 'Could not query the latest LLVM release' }
+          $release = $releaseJson | ConvertFrom-Json
+          $assetName = "clang+llvm-$($release.tag_name -creplace '^llvmorg-')-x86_64-pc-windows-msvc.tar.zst"
+          $asset = $release.assets | Where-Object { $_.name -ceq $assetName }
+          if (!$asset -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$') {
+            throw "LLVM release $($release.tag_name) is missing the Windows x64 archive or its SHA-256"
+          }
+          $expectedHash = $asset.digest.Substring('sha256:'.Length)
+          $archive = Join-Path $env:RUNNER_TEMP $assetName
+          curl.exe --fail --silent --show-error --location --retry 3 --output $archive $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw "Could not download $assetName" }
+          if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $expectedHash) {
+            throw "SHA-256 mismatch for $assetName"
+          }
+
+          $llvm = Join-Path $env:RUNNER_TEMP 'asr-llvm'
+          New-Item -ItemType Directory -Path $llvm | Out-Null
+          & "$env:ProgramFiles\7-Zip\7z.exe" x $archive "-o$llvm" -y
+          if ($LASTEXITCODE -ne 0) { throw "Could not decompress $assetName" }
+          $tar = Join-Path $llvm ([IO.Path]::GetFileNameWithoutExtension($assetName))
+          tar.exe -xf $tar -C $llvm --strip-components 1
+          if ($LASTEXITCODE -ne 0) { throw "Could not extract $tar" }
+          Remove-Item $archive, $tar
+          $bin = Join-Path $llvm 'bin'
+          & "$bin\clang++.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'Could not run the downloaded Clang' }
+          Add-Content $env:GITHUB_ENV "ASR_LLVM_BIN=$($bin.Replace('\', '/'))"
       - name: Install Vulkan SDK (build only; not shipped)
         if: matrix.arch == 'x64'
         run: |
