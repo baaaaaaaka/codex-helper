@@ -7,7 +7,7 @@
 #   Qwen3-ASR-0.6B-Q8_0.gguf, mmproj-...gguf        the model (Hugging Face is the mirror)
 #   ffmpeg-audio-<ffmpeg>-source.tar.gz              FFmpeg source (LGPL)
 #
-# for linux-x64/arm64 (glibc 2.17), macos-arm64/x64 (13.3) and win-x64/arm64.
+# for linux-x64/arm64 (glibc 2.17), macos-arm64 (13.3) and win-x64/arm64.
 #
 # Manual only and NOT part of a helper release. A run without `publish` is a
 # dry run. With `publish` (main only) the release "llama-asr-<tag>-<rev>" is
@@ -132,9 +132,7 @@ jobs:
         include:
           # Metal is compiled in (embedded shaders); the CPU path is used
           # unless the helper asks for the GPU (llama-server --device none).
-          - { arch: arm64, runner: macos-15, cmake: "-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3" }
-          # Upstream disables Metal on Intel; CPU variants cover old and new x86.
-          - { arch: x64, runner: macos-15-intel, cmake: "-DGGML_METAL=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3" }
+          - { arch: arm64, runner: macos-latest, cmake: "-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3" }
     steps:
       - uses: actions/checkout@v4
       - name: Fetch sources
@@ -306,8 +304,7 @@ jobs:
         include:
           - { platform: linux-x64, runner: ubuntu-24.04 }
           - { platform: linux-arm64, runner: ubuntu-24.04-arm }
-          - { platform: macos-arm64, runner: macos-15 }
-          - { platform: macos-x64, runner: macos-15-intel }
+          - { platform: macos-arm64, runner: macos-latest }
           - { platform: win-x64, runner: windows-2025 }
           - { platform: win-arm64, runner: windows-11-arm }
     defaults:
@@ -363,7 +360,7 @@ jobs:
             python3 - artifacts <<'EOF'
           import glob, json, os, sys
           keys = {"linux-x64": "linux/amd64", "linux-arm64": "linux/arm64", "macos-arm64": "darwin/arm64",
-                  "macos-x64": "darwin/amd64", "win-x64": "windows/amd64", "win-arm64": "windows/arm64"}
+                  "win-x64": "windows/amd64", "win-arm64": "windows/arm64"}
           pins = [json.load(open(p)) for p in sorted(glob.glob(os.path.join(sys.argv[1], "*", "*.pin.json")))]
           for kind, ctor in (("llama-asr-", 'runtimeAsset("%s", FormatTarGz, "%s", %d)'), ("ffmpeg-audio-", 'ffmpegAsset("%s", "%s", %d)')):
               for p in pins:
@@ -405,8 +402,8 @@ jobs:
           git -C ffmpeg-src archive --format=tar.gz --prefix="ffmpeg-$FFMPEG_TAG/" -o "$PWD/release/ffmpeg-audio-$FFMPEG_TAG-source.tar.gz" HEAD
           (cd release && sha256sum -- * > SHA256SUMS)
           ls -l release
-          test "$(find release -name 'llama-asr-*.tar.gz' | wc -l)" = 6
-          test "$(find release -name 'ffmpeg-audio-*-r*-*.tar.gz' | wc -l)" = 6
+          test "$(find release -name 'llama-asr-*.tar.gz' | wc -l)" = 5
+          test "$(find release -name 'ffmpeg-audio-*-r*-*.tar.gz' | wc -l)" = 5
       - name: Release notes
         run: |
           cat > notes.md <<EOF
@@ -418,7 +415,7 @@ jobs:
           | \`ffmpeg-audio-$FFMPEG_TAG-$ASSET_REV-<platform>.tar.gz\` | audio-only \`ffmpeg\` (decoding only, no network, no GPL parts) | [FFmpeg $FFMPEG_TAG](https://github.com/FFmpeg/FFmpeg/tree/$FFMPEG_TAG) (\`$FFMPEG_COMMIT\`), LGPL-2.1-or-later; source: \`ffmpeg-audio-$FFMPEG_TAG-source.tar.gz\` |
           | \`Qwen3-ASR-0.6B-Q8_0.gguf\`, \`mmproj-Qwen3-ASR-0.6B-Q8_0.gguf\` | the Qwen3-ASR 0.6B model | copy of [ggml-org/Qwen3-ASR-0.6B-GGUF](https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF) (same SHA-256), Apache-2.0 |
 
-          Platforms: linux-x64 and linux-arm64 (glibc 2.17 or newer), macos-arm64 and macos-x64 (13.3 or newer), win-x64 and win-arm64 (Windows 10 or newer). Every archive carries its license and BUILDINFO.txt (exact build flags); the Windows runtime archives also carry the Microsoft Visual C++ runtime DLLs (redistributable), so no VC++ Redistributable install is needed. SHA256SUMS lists every file.
+          Platforms: linux-x64 and linux-arm64 (glibc 2.17 or newer), macos-arm64 (13.3 or newer), win-x64 and win-arm64 (Windows 10 or newer). Every archive carries its license and BUILDINFO.txt (exact build flags); the Windows runtime archives also carry the Microsoft Visual C++ runtime DLLs (redistributable), so no VC++ Redistributable install is needed. SHA256SUMS lists every file.
 
           Built and checked by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID): each platform transcribed WAV, Ogg/Opus, WebM/Opus, M4A/AAC and MP3 samples through the helper's own code path; the Linux builds also on CentOS 7.
           EOF
