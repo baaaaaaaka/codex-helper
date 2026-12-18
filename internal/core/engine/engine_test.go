@@ -315,25 +315,16 @@ func (r *rig) wait(what string, cond func() bool) {
 // engine's log.
 func (r *rig) waitFor(what string, d time.Duration, cond func() bool) {
 	r.t.Helper()
-	start := time.Now()
-	deadline := start.Add(d)
-	var dumps []string
-	nextDump := start.Add(3 * time.Second)
+	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
 		}
-		if now := time.Now(); now.After(nextDump) && len(dumps) < 3 {
-			var buf bytes.Buffer
-			_ = pprof.Lookup("goroutine").WriteTo(&buf, 2)
-			dumps = append(dumps, now.Format("15:04:05.000")+"\n"+buf.String())
-			nextDump = now.Add(2 * time.Second)
-		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	for _, d := range dumps {
-		r.t.Logf("goroutines during wait at %s", d)
-	}
+	var buf bytes.Buffer
+	_ = pprof.Lookup("goroutine").WriteTo(&buf, 2)
+	r.t.Logf("goroutines at timeout (%s):\n%s", time.Now().Format("15:04:05.000"), buf.String())
 	r.logMu.Lock()
 	r.t.Logf("engine log:\n%s", r.log.String())
 	r.logMu.Unlock()

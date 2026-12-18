@@ -156,6 +156,7 @@ type jobResult struct {
 func main() {
 	shards := flag.Int("shards", defaultShardCount, "maximum number of shards per large package")
 	parallel := flag.Int("parallel", 16, "go test -parallel value")
+	workers := flag.Int("workers", maxConcurrentJobs, "maximum concurrent go test processes for parallel jobs")
 	testTimeout := flag.Duration("timeout", 20*time.Minute, "per-shard go test timeout")
 	race := flag.Bool("race", false, "pass -race to go test")
 	listOnly := flag.Bool("list-only", false, "print the plan without executing tests")
@@ -173,6 +174,9 @@ func main() {
 	}
 	if *parallel <= 0 {
 		fatal(errors.New("parallel must be positive"))
+	}
+	if *workers <= 0 {
+		fatal(errors.New("workers must be positive"))
 	}
 	if *testTimeout <= 0 {
 		fatal(errors.New("timeout must be positive"))
@@ -197,7 +201,7 @@ func main() {
 	}
 	packages = excludePackages(packages, excludedPrefixes)
 
-	jobs, err := makeJobs(packages, *shards, *parallel, *testTimeout, *race)
+	jobs, err := makeJobs(packages, *shards, *parallel, *workers, *testTimeout, *race)
 	if err != nil {
 		fatal(err)
 	}
@@ -219,7 +223,7 @@ func main() {
 		return
 	}
 
-	results := runJobs(jobs, *testTimeout)
+	results := runJobs(jobs, *testTimeout, *workers)
 	var failed []jobResult
 	for _, result := range results {
 		if result.err != nil {
@@ -368,12 +372,31 @@ func listPackages() ([]string, error) {
 	return packages, nil
 }
 
-func makeJobs(packages []string, shardCount, parallel int, testTimeout time.Duration, race bool) ([]testJob, error) {
+func makeJobs(packages []string, shardCount, parallel, workers int, testTimeout time.Duration, race bool) ([]testJob, error) {
 	var ordinary []string
 	var ordinaryIsolated []testJob
+	var dedicated []testJob
 	var plans []shardPlan
 	for _, packageName := range packages {
 		if !isLargePackage(packageName) {
+			if weight := dedicatedPackageWeight(packageName, race); weight > 0 {
+				args := []string{"test"}
+				if race {
+					args = append(args, "-race")
+				}
+				args = append(args,
+					fmt.Sprintf("-timeout=%s", testTimeout),
+					fmt.Sprintf("-parallel=%d", parallel),
+					"-count=1",
+					packageName,
+				)
+				dedicated = append(dedicated, testJob{
+					label:  fmt.Sprintf("%s package tests", packageName),
+					args:   args,
+					weight: weight,
+				})
+				continue
+			}
 			if len(isolatedRunnableNamesForPackage(packageName)) == 0 && !isCodexRunnerPackage(packageName) {
 				ordinary = append(ordinary, packageName)
 				continue
@@ -499,10 +522,15 @@ func makeJobs(packages []string, shardCount, parallel int, testTimeout time.Dura
 		if race {
 			args = append(args, "-race")
 		}
+		if workers > 0 && (race || workers < maxConcurrentJobs) {
+			args = append(args, fmt.Sprintf("-p=%d", workers))
+		}
 		args = append(args, fmt.Sprintf("-timeout=%s", testTimeout), fmt.Sprintf("-parallel=%d", parallel), "-count=1")
 		args = append(args, ordinary...)
 		jobs = append(jobs, testJob{label: "ordinary packages", args: args, weight: len(ordinary)})
 	}
+	sort.Slice(dedicated, func(i, j int) bool { return dedicated[i].label < dedicated[j].label })
+	jobs = append(jobs, dedicated...)
 	sort.Slice(ordinaryIsolated, func(i, j int) bool { return ordinaryIsolated[i].label < ordinaryIsolated[j].label })
 	jobs = append(jobs, ordinaryIsolated...)
 	planTotals := make(map[string]int)
@@ -536,13 +564,33 @@ func makeJobs(packages []string, shardCount, parallel int, testTimeout time.Dura
 	return jobs, nil
 }
 
+func dedicatedPackageWeight(packageName string, race bool) int {
+	packageName = strings.TrimSuffix(strings.TrimSpace(packageName), "/")
+	switch {
+	case packageName == "./internal/channel/teams" || strings.HasSuffix(packageName, "/internal/channel/teams"):
+		if race {
+			return 35
+		}
+		return 20
+	default:
+		return 0
+	}
+}
+
 func isLargePackage(packageName string) bool {
 	packageName = strings.TrimSuffix(strings.TrimSpace(packageName), "/")
-	if packageName == "./internal/tui" || strings.HasSuffix(packageName, "/internal/tui") {
+	switch {
+	case packageName == "./internal/tui" || strings.HasSuffix(packageName, "/internal/tui"):
 		return true
+	case packageName == "./internal/core/engine" || strings.HasSuffix(packageName, "/internal/core/engine"):
+		return true
+	case packageName == "./internal/core/store" || strings.HasSuffix(packageName, "/internal/core/store"):
+		return true
+	case packageName == "./internal/core/migrate" || strings.HasSuffix(packageName, "/internal/core/migrate"):
+		return true
+	default:
+		return false
 	}
-	return packageName == "./internal/core/engine" ||
-		strings.HasSuffix(packageName, "/internal/core/engine")
 }
 
 func isolatedRunnableNamesForPackage(packageName string) map[string]bool {
@@ -886,7 +934,7 @@ func commandOutput(name string, args ...string) ([]byte, error) {
 	return output, nil
 }
 
-func runJobs(jobs []testJob, testTimeout time.Duration) []jobResult {
+func runJobs(jobs []testJob, testTimeout time.Duration, workers int) []jobResult {
 	parallel, exclusive := splitTestJobs(jobs)
 	// Run host-sensitive fixtures before the broad shard pool.  Exclusive means
 	// that no sibling shard runs at the same time, but running those fixtures
@@ -895,7 +943,7 @@ func runJobs(jobs []testJob, testTimeout time.Duration) []jobResult {
 	// pressure.  Keeping the exclusive phase first preserves the same total
 	// work and makes its isolation boundary start from a clean runner state.
 	collected := runExclusiveJobs(exclusive, testTimeout)
-	collected = append(collected, runParallelJobs(parallel, testTimeout)...)
+	collected = append(collected, runParallelJobsWithWorkers(parallel, testTimeout, workers)...)
 	return collected
 }
 
@@ -928,10 +976,14 @@ func splitTestJobs(jobs []testJob) (parallel, exclusive []testJob) {
 }
 
 func runParallelJobs(jobs []testJob, testTimeout time.Duration) []jobResult {
+	return runParallelJobsWithWorkers(jobs, testTimeout, maxConcurrentJobs)
+}
+
+func runParallelJobsWithWorkers(jobs []testJob, testTimeout time.Duration, maxWorkers int) []jobResult {
 	if len(jobs) == 0 {
 		return nil
 	}
-	// Start the largest estimated jobs first so the actual four-worker queue
+	// Start the largest estimated jobs first so the actual worker queue
 	// follows the same longest-processing-time order used by the partition
 	// guard. This reduces the chance that a late heavy shard becomes the final
 	// worker tail when earlier jobs finish at different times.
@@ -942,7 +994,10 @@ func runParallelJobs(jobs []testJob, testTimeout time.Duration) []jobResult {
 		}
 		return ordered[i].label < ordered[j].label
 	})
-	workerCount := maxConcurrentJobs
+	workerCount := maxWorkers
+	if workerCount <= 0 {
+		workerCount = maxConcurrentJobs
+	}
 	if len(ordered) < workerCount {
 		workerCount = len(ordered)
 	}

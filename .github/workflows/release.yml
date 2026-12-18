@@ -32,18 +32,18 @@ jobs:
             --include v0.1.22-rc.96 \
             --include v0.1.22-rc.104 \
             --exclude "$TARGET_TAG" \
-            --matrix-multiplier 4 \
+            --matrix-multiplier 1 \
             --max-jobs 256)"
           echo "old_tags=$old_tags" >> "$GITHUB_OUTPUT"
         id: matrix
 
-  asr-preflight:
-    name: Teams ASR preflight (${{ matrix.os }})
+  teams-runtime-preflight:
+    name: Teams runtime, ASR, and proxy preflight (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-latest, windows-2022, windows-2025]
 
     steps:
       - name: Checkout
@@ -54,6 +54,11 @@ jobs:
         with:
           go-version: "1.25.11"
           cache: true
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Managed ASR and voice transcription regressions
         shell: bash
@@ -64,24 +69,6 @@ jobs:
           go test ./internal/asr ./internal/core/voice -count=1 -v
           go test ./internal/cli -count=1 -run 'Test(TeamsASR(MirrorConfigAndServiceEnvironment|ArgsFromEnvAndServiceOverrides|TranscriberDefaultsToManagedQwenRuntime|TranscriberReadsManagedLlamaEnv)|TeamsServiceInstallPreservesScopedEnvironment)$' -v
           go test ./internal/core/engine ./internal/channel/teams -count=1 -run '^Test(Membership|Members|ApplicationAndMissingSender)' -v
-
-  teams-model-profile-preflight:
-    name: Teams app-server and proxy preflight (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.25.11"
-          cache: true
 
       - name: Proxy health cancellation regressions
         shell: bash
@@ -106,29 +93,6 @@ jobs:
         run: |
           set -euo pipefail
           go test ./internal/codexrunner -count=1 -run '^TestAppServerRunner(StartThreadEncodesThreadStartAndTurnStart|ListModels.*)$' -v
-
-  teams-runtime-preflight:
-    name: Teams runtime preflight (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest, windows-2022, windows-2025]
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.25.11"
-          cache: true
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
 
       - name: Detached terminal lifecycle regressions
         shell: bash
@@ -372,7 +336,7 @@ jobs:
 
   goreleaser:
     runs-on: ubuntu-latest
-    needs: [ci, nightly, asr-preflight, teams-model-profile-preflight, teams-runtime-preflight]
+    needs: [ci, nightly, teams-runtime-preflight]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -697,13 +661,12 @@ jobs:
           if (Test-Path -LiteralPath $legacyGitSkill) { throw "upgrade did not hide legacy git subscription directory" }
 
   helper-upgrade-compat-smoke:
-    name: SQLite artifact cutover (${{ matrix.target.os }}, ${{ matrix.old_tag }} -> current)
+    name: SQLite artifact cutover (${{ matrix.target.os }})
     runs-on: ${{ matrix.target.os }}
     needs: [goreleaser, discover-helper-releases]
     strategy:
       fail-fast: false
       matrix:
-        old_tag: ${{ fromJSON(needs.discover-helper-releases.outputs.old_tags) }}
         target:
           - os: ubuntu-latest
           - os: macos-latest
@@ -719,23 +682,32 @@ jobs:
         shell: bash
         env:
           REPO: ${{ github.repository }}
-          OLD_TAG: ${{ matrix.old_tag }}
+          OLD_TAGS: ${{ needs.discover-helper-releases.outputs.old_tags }}
           TARGET_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          bash scripts/ci/helper_upgrade_compat_smoke.sh
+          while IFS= read -r old_tag; do
+            [ -n "$old_tag" ] || continue
+            echo "==> SQLite artifact cutover (${old_tag} -> ${TARGET_TAG})"
+            OLD_TAG="$old_tag" bash scripts/ci/helper_upgrade_compat_smoke.sh
+          done < <(python3 -c 'import json, os; [print(t) for t in json.loads(os.environ["OLD_TAGS"])]')
 
       - name: Original updater completes automatic SQLite cutover (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           REPO: ${{ github.repository }}
-          OLD_TAG: ${{ matrix.old_tag }}
+          OLD_TAGS: ${{ needs.discover-helper-releases.outputs.old_tags }}
           TARGET_TAG: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          .\scripts\ci\helper_upgrade_compat_smoke.ps1
+          $oldTags = ConvertFrom-Json -InputObject $env:OLD_TAGS
+          foreach ($oldTag in $oldTags) {
+            Write-Host "==> SQLite artifact cutover ($oldTag -> $env:TARGET_TAG)"
+            $env:OLD_TAG = [string]$oldTag
+            .\scripts\ci\helper_upgrade_compat_smoke.ps1
+          }
 
   install-container-smoke:
     name: Install smoke (containers)

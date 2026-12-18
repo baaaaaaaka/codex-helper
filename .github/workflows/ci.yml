@@ -343,7 +343,7 @@ jobs:
     name: Race test (core and channel)
     runs-on: ubuntu-latest
     needs: [race-core-exec]
-    if: ${{ always() }}
+    if: ${{ !cancelled() && always() }}
     steps:
       - name: Verify all race groups
         env:
@@ -419,8 +419,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
-        partition: [0, 1]
+        include:
+          - os: windows-latest
+            partition: 0
+            partition_count: 2
+          - os: windows-latest
+            partition: 1
+            partition_count: 2
+          - os: macos-latest
+            partition: 0
+            partition_count: 1
 
     steps:
       - name: Checkout
@@ -443,14 +451,14 @@ jobs:
           set -euo pipefail
           log="$RUNNER_TEMP/full-go-test.log"
           # Every discovered Test/Example/Fuzz entry runs exactly once across
-          # the two partitions, in bounded prefix shards. The E2E scenarios
+          # the configured partitions, in bounded prefix shards. The E2E scenarios
           # run in the Linux e2e job; on Windows the whole E2E tree is left
           # out, since its harness drives the helper with Unix signals.
           exclude=(-exclude-prefix=github.com/baaaaaaaka/codex-helper/internal/e2e/scenarios/)
           if [ "$RUNNER_OS" = "Windows" ]; then
             exclude=(-exclude-prefix=github.com/baaaaaaaka/codex-helper/internal/e2e/)
           fi
-          if ! go run ./scripts/ci/run_full_go_test_shards.go -timeout=20m -parallel=16 -shards=16 -partition-count=2 -partition-index="${{ matrix.partition }}" "${exclude[@]}" 2>&1 | tee "$log"; then
+          if ! go run ./scripts/ci/run_full_go_test_shards.go -timeout=20m -workers=2 -parallel=8 -shards=16 -partition-count="${{ matrix.partition_count }}" -partition-index="${{ matrix.partition }}" "${exclude[@]}" 2>&1 | tee "$log"; then
             summary="$(grep -E -A8 '^--- FAIL:|^FAIL[[:space:]]|^panic:|^fatal error:' "$log" | tail -80 | tr '\n' ' ' || true)"
             if ! grep -Eq '^--- FAIL:|^panic:|^fatal error:' "$log"; then
               summary="$(tail -40 "$log" | tr '\n' ' ')"
@@ -545,7 +553,7 @@ jobs:
       - unit-windows-macos
       - tui-update-safety
       - watchdog-systemd
-    if: ${{ always() }}
+    if: ${{ !cancelled() && always() }}
 
     steps:
       - name: Verify parallel CI shards

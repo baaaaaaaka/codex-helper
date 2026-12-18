@@ -206,3 +206,46 @@ func TestJobEarlyFailureDoesNotStopOtherJob(t *testing.T) {
 		}
 	}
 }
+
+func TestJobWorkerLimitCapsConcurrentProcesses(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("RUNNER_TEMP", dir)
+	t.Setenv("GO111MODULE", "off")
+	activeFile := filepath.Join(dir, "active")
+	overlapFile := filepath.Join(dir, "overlap")
+	pkg := filepath.Join(dir, "serial")
+	if err := os.Mkdir(pkg, 0700); err != nil {
+		t.Fatal(err)
+	}
+	code := `package serial
+import ("os"; "testing"; "time")
+func TestSerial(t *testing.T) {
+	f, err := os.OpenFile(` + strconv.Quote(activeFile) + `, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		_ = os.WriteFile(` + strconv.Quote(overlapFile) + `, []byte(err.Error()), 0600)
+		t.Fatalf("concurrent overlap: %v", err)
+	}
+	_ = f.Close()
+	defer os.Remove(` + strconv.Quote(activeFile) + `)
+	time.Sleep(150 * time.Millisecond)
+}
+`
+	if err := os.WriteFile(filepath.Join(pkg, "serial_test.go"), []byte(code), 0600); err != nil {
+		t.Fatal(err)
+	}
+	results := runParallelJobsWithWorkers([]testJob{
+		{label: "one", args: []string{"-C", pkg, "test", "-count=1", "."}},
+		{label: "two", args: []string{"-C", pkg, "test", "-count=1", "."}},
+	}, time.Minute, 1)
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(results))
+	}
+	for _, r := range results {
+		if r.err != nil {
+			t.Fatalf("job %s failed: %v", r.label, r.err)
+		}
+	}
+	if _, err := os.Stat(overlapFile); err == nil {
+		t.Fatal("jobs overlapped despite workers=1")
+	}
+}

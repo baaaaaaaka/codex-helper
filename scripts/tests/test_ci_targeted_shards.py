@@ -191,7 +191,7 @@ fi
             self._assert_full_runner_partition_plans(plans)
 
     def _assert_full_runner_partition_plans(self, run_plans):
-        for race, partition_count in ((False, 2), (True, 4)):
+        for race, partition_count in ((False, 1), (False, 2), (True, 4)):
             with self.subTest(race=race, partition_count=partition_count):
                 plans = run_plans(race=race, partition_count=partition_count)
                 complete_plan = plans["complete"]
@@ -362,7 +362,6 @@ fi
                     ("windows-latest", "platform-integration"),
                     ("ubuntu-24.04", "state-perf"),
                     ("ubuntu-latest", "scripts"),
-                    ("macos-latest", "scripts"),
                     ("windows-latest", "scripts"),
                     ("windows-latest", "windows-skills-desktop"),
                     ("windows-latest", "windows-skills-desktop-b"),
@@ -371,6 +370,15 @@ fi
             ),
         )
         self.assertNotIn("needs:", job)
+        mac_contracts = job_block(NIGHTLY_WORKFLOW, "macos-contracts")
+        self.assertIn("runs-on: macos-latest", mac_contracts)
+        self.assertIn("Script unit tests (macOS)", mac_contracts)
+        self.assertIn("macOS unprivileged proxy fault matrix", mac_contracts)
+        self.assertIn("for codex_version in 0.131.0 latest;", mac_contracts)
+        self.assertIn("Voice assets (macos-arm64)", mac_contracts)
+        nightly_agg = job_block(NIGHTLY_WORKFLOW, "nightly")
+        self.assertIn("      - macos-contracts\n", nightly_agg)
+        self.assertIn('check macos-contracts "${{ needs.macos-contracts.result }}"', nightly_agg)
 
     def test_state_perf_runs_only_linux_measurements(self):
         blocks = step_blocks(targeted_job())
@@ -395,10 +403,12 @@ fi
             "name: Unit tests (${{ matrix.os }} / partition ${{ matrix.partition }})",
             full,
         )
-        self.assertIn("os: [windows-latest, macos-latest]", full)
-        self.assertIn("partition: [0, 1]", full)
+        self.assertIn("os: windows-latest", full)
+        self.assertIn("os: macos-latest", full)
+        self.assertIn("partition_count: 2", full)
+        self.assertIn("partition_count: 1", full)
         self.assertIn(
-            "-partition-count=2 -partition-index=\"${{ matrix.partition }}\"",
+            '-workers=2 -parallel=8 -shards=16 -partition-count="${{ matrix.partition_count }}" -partition-index="${{ matrix.partition }}"',
             full,
         )
         self.assertIn(f"-exclude-prefix={E2E_SCENARIOS_PREFIX}", full)
@@ -410,7 +420,7 @@ fi
         )
         self.assertIn("partition: [0, 1, 2, 3]", race)
         self.assertIn(
-            "-partition-count=4 -partition-index=\"${{ matrix.partition }}\"",
+            '-workers=2 -parallel=4 -shards=16 -partition-count=4 -partition-index="${{ matrix.partition }}"',
             race,
         )
         self.assertIn(f"-exclude-prefix={E2E_SCENARIOS_PREFIX}", race)
@@ -691,7 +701,6 @@ echo 'ok'
     def test_heavy_steps_are_assigned_to_expected_shards(self):
         blocks = step_blocks(targeted_job())
         expected = {
-            "Script unit tests (macOS)": "scripts",
             "Script unit tests (Windows)": "scripts",
             "Patched-binary cleanup real HOME safety (Linux only)": "scripts",
             "CXP preview SQLite actual syscall write budget (Linux only)": "state-perf",
