@@ -6,6 +6,7 @@ Auto-updated by `.github/workflows/codex-release-monitor.yml`.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0.180.0-alpha.3 | pass | pass | pass | pass | pass | pass | 2026-12-17T22:42:53Z |
 | 0.180.0-alpha.2 | pass | pass | pass | pass | pass | pass | 2026-12-16T07:35:53Z |
+| 0.179.0 | pass | pass | pass | pass | pass | pass | 2026-12-18T01:53:57Z |
 | 0.179.0-alpha.3 | pass | not-run | pass | pass | pass | pass | 2026-12-15T16:03:50Z |
 | 0.178.0 | pass | pass | pass | pass | pass | pass | 2026-12-16T07:35:53Z |
 | 0.178.0-alpha.7 | pass | not-run | pass | pass | pass | pass | 2026-12-14T22:01:39Z |
