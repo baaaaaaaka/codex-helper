@@ -21,6 +21,7 @@ import (
 	"github.com/baaaaaaaka/codex-helper/internal/channel"
 	"github.com/baaaaaaaka/codex-helper/internal/core/store"
 	"github.com/baaaaaaaka/codex-helper/internal/core/transcript"
+	"github.com/baaaaaaaka/codex-helper/internal/sessionexclude"
 )
 
 // Timing holds every cadence of the engine.
@@ -160,7 +161,8 @@ type Config struct {
 	TakeoverWhy string
 
 	// SessionsDir is $CODEX_HOME/sessions ("" disables mirroring).
-	SessionsDir string
+	SessionsDir       string
+	SessionExclusions sessionexclude.Roots
 	// FilesDir receives inbound attachments.
 	FilesDir string
 	// ActivityScan uses the channel's ActivityScanner (one account-wide

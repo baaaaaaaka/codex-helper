@@ -4,7 +4,7 @@ package store
 const ApplicationID = 0x63787031
 
 // SchemaVersion is the PRAGMA user_version this code writes and understands.
-const SchemaVersion = 14
+const SchemaVersion = 15
 
 // migrations[i] upgrades user_version i to i+1. Each step runs in one
 // transaction together with the user_version bump. There is no pointer file.
@@ -84,6 +84,8 @@ var migrations = [][]string{
 		// which might already have been committed remotely.
 		`UPDATE outbox SET recovery_review=1,state=CASE WHEN state='queued' THEN 'dropped' ELSE state END
 		   WHERE state IN ('queued','sending','unknown') AND kind='mirror' AND progress_group GLOB 'recovery:*'`},
+	{`CREATE TABLE applied_session_exclusion_roots (path TEXT PRIMARY KEY) WITHOUT ROWID`,
+		`CREATE TABLE excluded_transcript_sources (source_id INTEGER PRIMARY KEY REFERENCES transcript_sources(id) ON DELETE CASCADE, cwd TEXT, resume_offset INTEGER NOT NULL DEFAULT 0)`},
 }
 
 // schemaV1 is the complete initial schema (STORE-DESIGN.md §3). No triggers
@@ -284,5 +286,5 @@ var schemaV1 = []string{
 var Tables = []string{
 	"meta", "owner", "conversations", "threads", "streams", "turns", "inbound",
 	"inbound_files", "outbox", "outbox_files", "transcript_sources", "forks",
-	"restart_confirmation", "freeze_notices", "notifications", "pending_notifications", "cli_requests", "cli_result_lines", "codex_upgrade", "codex_upgrade_targets", "dashboard_view", "dashboard_items", "source_info", "delegated_threads", "import_jobs", "update_requests", "update_pending", "restart_requests", "model_fork_notes", "answer_checks", "history_checks", "gates", "question_groups", "questions", "question_options", "model_switches", "continuation_inputs", "turn_recovery", "goal_controls", "mirror_checkpoints",
+	"restart_confirmation", "freeze_notices", "notifications", "pending_notifications", "cli_requests", "cli_result_lines", "codex_upgrade", "codex_upgrade_targets", "dashboard_view", "dashboard_items", "source_info", "delegated_threads", "import_jobs", "update_requests", "update_pending", "restart_requests", "model_fork_notes", "answer_checks", "history_checks", "gates", "question_groups", "questions", "question_options", "model_switches", "continuation_inputs", "turn_recovery", "goal_controls", "mirror_checkpoints", "applied_session_exclusion_roots", "excluded_transcript_sources",
 }

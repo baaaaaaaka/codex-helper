@@ -305,8 +305,12 @@ func (e *Engine) cliRecreate(ctx context.Context, r CLIRequest, p *cliProgress, 
 				return cliFail("Teams session %s has status %q and cannot be recreated", label, state)
 			}
 			if r.History {
-				if _, ok := e.cliSource(id, thread); !ok {
+				src, ok := e.cliSource(id, thread)
+				if !ok {
 					return cliFail("local Codex transcript not found for session %s", label)
+				}
+				if e.sourceDirectoryExcluded(src) {
+					return cliFail("%s", errSessionExcluded)
 				}
 				if _, running := e.importJobOf(id); running {
 					return cliFail("a history import is still running for session %s; wait for `Import complete` and retry", label)
@@ -522,7 +526,11 @@ func (e *Engine) cliRebind(ctx context.Context, r CLIRequest, p *cliProgress, co
 	var title string
 	if r.History && !control {
 		if src, haveSrc = e.cliSource(p.Conv, cs.threadID); haveSrc {
-			title = e.sessionTitleOf(src.Path, src.ThreadID)
+			if e.sourceDirectoryExcluded(src) {
+				haveSrc = false
+			} else {
+				title = e.sessionTitleOf(src.Path, src.ThreadID)
+			}
 		}
 	}
 	var queued bool
@@ -682,6 +690,9 @@ func (e *Engine) cliPublishHistory(ctx context.Context, r CLIRequest, p *cliProg
 		src, ok := e.cliSource(id, thread)
 		if !ok {
 			return cliFail("local Codex transcript not found for session %s", label)
+		}
+		if e.sourceDirectoryExcluded(src) {
+			return cliFail("%s", errSessionExcluded)
 		}
 		if _, running := e.importJobOf(id); running && !e.historyBlocked(id, src.ThreadID) {
 			return cliFail("a history import is still running for session %s; wait for `Import complete` and retry", label)

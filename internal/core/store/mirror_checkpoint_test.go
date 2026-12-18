@@ -184,6 +184,7 @@ func TestFinishProgressWithGapKeepsOutputAndRequiresDurableOutcome(t *testing.T)
 func removeMirrorCheckpointSchema(t *testing.T, s *Store) {
 	t.Helper()
 	for _, ddl := range []string{
+		"DROP TABLE excluded_transcript_sources", "DROP TABLE applied_session_exclusion_roots",
 		"DROP TABLE mirror_checkpoints", "DROP INDEX outbox_held_turn",
 		"ALTER TABLE turns DROP COLUMN transcript_gap", "ALTER TABLE outbox DROP COLUMN recovery_review",
 	} {

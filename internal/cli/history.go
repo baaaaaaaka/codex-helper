@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/baaaaaaaka/codex-helper/internal/codexhistory"
 	"github.com/baaaaaaaka/codex-helper/internal/config"
 	"github.com/baaaaaaaka/codex-helper/internal/helperruntime"
+	"github.com/baaaaaaaka/codex-helper/internal/sessionexclude"
 	"github.com/baaaaaaaka/codex-helper/internal/tui"
 	"github.com/baaaaaaaka/codex-helper/internal/update"
 )
@@ -42,19 +42,20 @@ var historyTuiExcludedProjectRoots = [...]string{
 	"/private/tmp",
 }
 
-func loadHistoryTuiProjects(ctx context.Context, codexDir string) ([]codexhistory.Project, error) {
+func loadHistoryTuiProjects(ctx context.Context, codexDir string, excluded ...string) ([]codexhistory.Project, error) {
 	projects, err := codexhistory.DiscoverProjectSummariesContext(ctx, codexDir)
-	return filterHistoryTuiProjects(projects), err
+	return filterHistoryTuiProjects(projects, excluded...), err
 }
 
-func filterHistoryTuiProjects(projects []codexhistory.Project) []codexhistory.Project {
+func filterHistoryTuiProjects(projects []codexhistory.Project, excluded ...string) []codexhistory.Project {
 	if len(projects) == 0 {
 		return projects
 	}
 
 	filtered := make([]codexhistory.Project, 0, len(projects))
 	for _, project := range projects {
-		if historyTuiPathUnderExcludedRoot(historyTuiProjectPath(project)) {
+		path := historyTuiProjectPath(project)
+		if historyTuiPathUnderExcludedRoot(path) || sessionexclude.Roots(excluded).Matches(path) {
 			continue
 		}
 		filtered = append(filtered, project)
@@ -80,17 +81,7 @@ func historyTuiPathUnderExcludedRoot(path string) bool {
 		return false
 	}
 
-	path = filepath.Clean(path)
-	for _, root := range historyTuiExcludedProjectRoots {
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			continue
-		}
-		if relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))) {
-			return true
-		}
-	}
-	return false
+	return sessionexclude.Roots(historyTuiExcludedProjectRoots[:]).Matches(path)
 }
 
 func newHistoryCmd(root *rootOptions) *cobra.Command {
@@ -108,6 +99,7 @@ func newHistoryCmd(root *rootOptions) *cobra.Command {
 
 	cmd.AddCommand(
 		newHistoryTuiCmd(root, &codexDir, &codexPath, &profileRef),
+		newHistoryExcludeCmd(root),
 		newHistoryListCmd(root, &codexDir),
 		newHistoryShowCmd(root, &codexDir),
 		newHistoryOpenCmd(root, &codexDir, &codexPath, &profileRef),
@@ -283,6 +275,10 @@ func runHistoryTui(cmd *cobra.Command, root *rootOptions, profileRef string, cod
 		return err
 	}
 	defer store.Close()
+	excluded, err := store.SessionExclusions()
+	if err != nil {
+		return err
+	}
 	backgroundStarted := false
 
 	for {
@@ -317,16 +313,16 @@ func runHistoryTui(cmd *cobra.Command, root *rootOptions, profileRef string, cod
 		}
 		selection, err := selectSession(ctx, tui.Options{
 			LoadProjects: func(ctx context.Context) ([]codexhistory.Project, error) {
-				return loadHistoryTuiProjects(ctx, paths.CodexDir)
+				return loadHistoryTuiProjects(ctx, paths.CodexDir, excluded...)
 			},
 			LoadInitialProjects: func(ctx context.Context, publish func([]codexhistory.Project)) ([]codexhistory.Project, error) {
 				projects, err := codexhistory.DiscoverProjectSummariesWithRecent(ctx, paths.CodexDir, func(recent []codexhistory.Project) {
-					recent = filterHistoryTuiProjects(recent)
+					recent = filterHistoryTuiProjects(recent, excluded...)
 					if len(codexhistory.FilterUserVisibleProjects(recent)) > 0 {
 						publish(recent)
 					}
 				})
-				return filterHistoryTuiProjects(projects), err
+				return filterHistoryTuiProjects(projects, excluded...), err
 			},
 			Version:         version,
 			ProxyEnabled:    useProxy,

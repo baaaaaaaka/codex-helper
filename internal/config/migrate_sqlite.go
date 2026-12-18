@@ -22,6 +22,9 @@ func migrateConfigDatabase(db *sql.DB, legacy string) error {
 		return err
 	}
 	if version == 1 {
+		if _, err = tx.Exec(sessionExclusionsSchema); err != nil {
+			return err
+		}
 		return sqlitestate.CommitSchema(tx, db)
 	}
 	if version != 0 {

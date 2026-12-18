@@ -439,15 +439,20 @@ func serveTeamsNewCore(ctx context.Context, out, errOut io.Writer, root *rootOpt
 	if err != nil {
 		return err
 	}
+	excluded, err := cfgStore.SessionExclusions()
+	if err != nil {
+		return fmt.Errorf("load session exclusions: %w", err)
+	}
 	cfg := engine.Config{
 		Store: st, Channel: ch, ChannelName: "teams", Agent: ag,
 		Log: out, Timing: timing, ReadRate: readRate, Machine: machine, Version: buildVersion(),
 		Host: host, TakeoverWhy: plan.Why,
-		SessionsDir:  filepath.Join(paths.CodexDir, "sessions"),
-		FilesDir:     filepath.Join(dir, "core-files"),
-		ActivityScan: true,
-		Registry:     opts.registry,
-		Defaults:     teamsConfigDefaults{cfgStore},
+		SessionsDir:       filepath.Join(paths.CodexDir, "sessions"),
+		SessionExclusions: excluded,
+		FilesDir:          filepath.Join(dir, "core-files"),
+		ActivityScan:      true,
+		Registry:          opts.registry,
+		Defaults:          teamsConfigDefaults{cfgStore},
 		Skills: skillcmd.New(skillcmd.Options{
 			ConfigDir: filepath.Dir(paths.ConfigPath),
 			CacheDir:  skillsCache,

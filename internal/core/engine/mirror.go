@@ -32,7 +32,8 @@ const (
 )
 
 type mirrorState struct {
-	bound           []string // bindings waiting for the reader to reconsider a pre-discovered source
+	reopen          map[string]store.TranscriptSource // excluded sources temporarily missing on restart
+	bound           []string                          // bindings waiting for the reader to reconsider a pre-discovered source
 	mu              sync.Mutex
 	progressClients map[string]int64
 	progressTurns   map[string]int64
@@ -233,7 +234,7 @@ func (e *Engine) mirrorSkip(clientID, turnID string) bool {
 }
 
 func (e *Engine) mirrorInit() error {
-	m := &mirrorState{skipTurns: map[string]bool{}, files: map[string]*mirrorFile{}, known: map[string]string{}, checked: map[string]transcript.FileInfo{}, unreadable: map[string]transcript.FileInfo{}, startedAt: e.now()}
+	m := &mirrorState{skipTurns: map[string]bool{}, files: map[string]*mirrorFile{}, known: map[string]string{}, checked: map[string]transcript.FileInfo{}, unreadable: map[string]transcript.FileInfo{}, startedAt: e.now(), reopen: map[string]store.TranscriptSource{}}
 	ids, err := e.st.CodexTurnModes()
 	if err != nil {
 		return err
@@ -242,18 +243,6 @@ func (e *Engine) mirrorInit() error {
 	m.blocked = make(map[int64]map[string]blockedMirrorThread)
 	m.rebindActive = make(chan rebindRequest, 2)
 	m.rebindResults = make(chan rebindResult)
-	proofs, err := e.st.MirrorCheckpoints()
-	if err != nil {
-		return err
-	}
-	var legacy map[string]string
-	if err := e.st.Read(func(tx *store.Tx) error {
-		var err error
-		legacy, err = tx.MetaPrefix(metaRealignPrefix)
-		return err
-	}); err != nil {
-		return err
-	}
 	m.progressTurns, m.progressClients, err = e.st.TranscriptProgressTurns()
 	if err != nil {
 		return err
@@ -280,6 +269,22 @@ func (e *Engine) mirrorInit() error {
 	// drain the checks without waiting for the parked stat interval.
 	m.rebindJobs = make(chan rebindRequest, min(max(len(srcs), 16), 1024))
 	e.mirror = m
+	srcs, err = e.reconcileSessionExclusions(srcs)
+	if err != nil {
+		return fmt.Errorf("reconcile session exclusions: %w", err)
+	}
+	var legacy map[string]string
+	if err := e.st.Read(func(tx *store.Tx) error {
+		var err error
+		legacy, err = tx.MetaPrefix(metaRealignPrefix)
+		return err
+	}); err != nil {
+		return err
+	}
+	proofs, err := e.st.MirrorCheckpoints()
+	if err != nil {
+		return err
+	}
 	e.importLoad() // import.go
 	for _, s := range srcs {
 		if s.State != store.SrcTracking || s.ConvID == 0 || !e.convOpen(s.ConvID) {
@@ -602,6 +607,9 @@ func (e *Engine) considerFor(ctx context.Context, found []transcript.Found, budg
 			break
 		}
 		done++
+		if e.retryExcludedSource(ctx, f) {
+			continue
+		}
 		at, atStart := e.mirror.firstAt[f.Path]
 		if atStart {
 			// Not classified yet by the start-up walk: as of the start
@@ -678,6 +686,9 @@ func (e *Engine) newRollout(ctx context.Context, f transcript.Found, atStart boo
 	}
 	delegated := e.delegThreads[meta.ID]
 	e.mu.Unlock()
+	if e.applyDirectoryExclusion(src, meta) {
+		return store.TranscriptSource{}, false
+	}
 	if delegated {
 		// A delegated task's thread: its result goes to the requester,
 		// it is not a local session (no chat of its own).
@@ -751,6 +762,9 @@ func (e *Engine) promoteBaseline(ctx context.Context, f transcript.Found, atStar
 		stay() // read again once it changes
 		return
 	}
+	if e.applyDirectoryExclusion(src, meta) {
+		return
+	}
 	if meta.Subagent() || !meta.Interactive() {
 		stay()
 		return
@@ -806,7 +820,17 @@ func (e *Engine) track(src store.TranscriptSource, catchUp int64) {
 // mirrorSession creates a work conversation for a local session and tracks
 // its rollout from offset.
 func (e *Engine) mirrorSession(ctx context.Context, src store.TranscriptSource, meta transcript.SessionMeta, offset, catchUp int64) {
-	first := transcript.FirstPrompt(src.Path, firstPromptMax)
+	var titleFrom int64
+	if src.ID != 0 && offset > 0 {
+		if err := e.st.Read(func(tx *store.Tx) (err error) {
+			titleFrom, err = tx.ExcludedTranscriptResumeOffset(src.ID)
+			return err
+		}); err != nil {
+			e.logf("mirror title of %s: %v", meta.ID, err)
+			return
+		}
+	}
+	first := transcript.FirstPromptAfter(src.Path, titleFrom, firstPromptMax)
 	machine := e.machineLabel() // reads the store: not inside the transaction
 	var id, bound int64
 	var label string
@@ -1002,6 +1026,9 @@ func (e *Engine) removeMirrorFile(f *mirrorFile) {
 
 // mirrorRead reads new records of one rollout and posts them.
 func (e *Engine) mirrorRead(ctx context.Context, f *mirrorFile, info transcript.FileInfo) {
+	if e.skipExcludedSource(f) {
+		return
+	}
 	if !e.convOpen(f.src.ConvID) {
 		e.removeMirrorFile(f)
 		return

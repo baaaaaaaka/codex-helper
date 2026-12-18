@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bufio"
 	"errors"
 	"io/fs"
 	"os"
@@ -132,14 +133,16 @@ func ReadMeta(path string) (SessionMeta, error) {
 		return SessionMeta{}, err
 	}
 	defer f.Close()
-	lines, _, err := Read(f, 0, 1)
-	if err != nil {
+	// This path only needs the first record. Keep the buffer small when
+	// discovery checks the metadata of many rollout files.
+	data, _, oversize, cut, complete, err := readLine(bufio.NewReader(f))
+	if err := ignoreEOF(err); err != nil {
 		return SessionMeta{}, err
 	}
-	if len(lines) == 0 || lines[0].Oversize {
+	if !complete || oversize {
 		return SessionMeta{}, errors.New("transcript: no session_meta record")
 	}
-	ev := ParseLine(lines[0])
+	ev := ParseLine(Line{Data: data, Cut: cut})
 	if ev.Kind != KindSessionMeta {
 		return SessionMeta{}, errors.New("transcript: first record is not session_meta")
 	}
@@ -149,12 +152,18 @@ func ReadMeta(path string) (SessionMeta, error) {
 // FirstPrompt returns the first user prompt of a rollout (for chat titles),
 // reading at most limit bytes.
 func FirstPrompt(path string, limit int64) string {
+	return FirstPromptAfter(path, 0, limit)
+}
+
+// FirstPromptAfter reads the first visible prompt at or after a transcript
+// record boundary.
+func FirstPromptAfter(path string, offset, limit int64) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
-	lines, _, _ := Read(f, 0, limit)
+	lines, _, _ := Read(f, offset, limit)
 	for _, l := range lines {
 		if l.Oversize {
 			continue

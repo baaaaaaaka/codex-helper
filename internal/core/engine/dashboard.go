@@ -210,6 +210,9 @@ func (e *Engine) dashDiscover() ([]*dashWorkspace, error) {
 	e.dash.mu.Unlock()
 	ws := map[string]*dashWorkspace{}
 	for _, s := range byThread {
+		if e.cfg.SessionExclusions.Matches(s.cwd) {
+			continue
+		}
 		w := ws[s.workspace]
 		if w == nil {
 			w = &dashWorkspace{id: s.workspace, path: s.cwd, title: workspaceTitle(s.cwd)}
@@ -726,11 +729,11 @@ func (e *Engine) linkByName(arg string) (dashLink, bool) {
 		e.mu.Lock()
 		id := cs.id
 		e.mu.Unlock()
-		if l := e.linkConv(id); l.found {
+		if l := e.linkConv(id); l.found && !e.cfg.SessionExclusions.Matches(l.cwd) {
 			return l, true
 		}
 	}
-	if l := e.linkOf(strings.TrimSpace(arg)); l.found {
+	if l := e.linkOf(strings.TrimSpace(arg)); l.found && !e.cfg.SessionExclusions.Matches(l.cwd) {
 		return l, true
 	}
 	return dashLink{}, false
@@ -905,7 +908,7 @@ func (e *Engine) activeChatsText() string {
 	var active, held []row
 	closed := 0
 	for id, cs := range e.convs {
-		if cs.kind != store.KindWork || id == e.inboxID {
+		if cs.kind != store.KindWork || id == e.inboxID || e.cfg.SessionExclusions.Matches(cs.cwd) {
 			continue
 		}
 		r := row{id: id, label: cs.label, title: firstNonEmpty(strings.TrimSpace(cs.title), cs.label), cwd: cs.cwd, url: cs.url, state: cs.state, used: at[id], autoParkOff: cs.autoParkOff}

@@ -88,7 +88,7 @@ func (e *Engine) announcePass() {
 			continue
 		}
 		cs := e.convs[id]
-		if cs == nil || cs.kind != store.KindWork || id == e.inboxID || cs.state == store.ConvClosed {
+		if cs == nil || cs.kind != store.KindWork || id == e.inboxID || cs.state == store.ConvClosed || e.cfg.SessionExclusions.Matches(cs.cwd) {
 			continue
 		}
 		if cs.chat == "" {

@@ -668,12 +668,14 @@ func (e *Engine) autoTitleName(ctx context.Context, conv int64, chat, name strin
 
 // titleFacts is what a work chat's title is made from.
 type titleFacts struct {
-	c     store.Conversation
-	th    store.Thread
-	user  string // the owner's title (`helper rename`)
-	first string // the owner's first prompt in the chat
-	path  string // the local rollout, when there is no such prompt
-	found bool
+	c        store.Conversation
+	th       store.Thread
+	user     string // the owner's title (`helper rename`)
+	first    string // the owner's first prompt in the chat
+	path     string // the local rollout, when there is no such prompt
+	offset   int64  // first usable record after a directory exclusion
+	excluded bool
+	found    bool
 }
 
 func (e *Engine) loadTitleFacts(conv int64) (titleFacts, error) {
@@ -700,10 +702,7 @@ func (e *Engine) loadTitleFacts(conv int64) (titleFacts, error) {
 		} else if v == "1" {
 			f.first = ""
 		}
-		if f.first != "" {
-			return nil
-		}
-		f.path, err = tx.SourcePath(conv)
+		f.path, f.offset, f.excluded, err = tx.SessionTitleSource(conv)
 		return err
 	})
 	return f, err
@@ -714,7 +713,7 @@ func (e *Engine) loadTitleFacts(conv int64) (titleFacts, error) {
 // rollout ("" when none).
 func (e *Engine) autoName(f titleFacts) string {
 	name := ""
-	if f.th.ThreadID != "" {
+	if f.th.ThreadID != "" && !e.cfg.SessionExclusions.Matches(f.th.Cwd) && !f.excluded && f.offset == 0 {
 		home := f.th.CodexHome
 		if home == "" && e.cfg.SessionsDir != "" {
 			home = filepath.Dir(e.cfg.SessionsDir)
@@ -726,8 +725,8 @@ func (e *Engine) autoName(f titleFacts) string {
 	if name == "" {
 		name = promptTitle(f.first)
 	}
-	if name == "" && f.path != "" {
-		name = promptTitle(transcript.FirstPrompt(f.path, firstPromptMax))
+	if name == "" && f.path != "" && !f.excluded {
+		name = promptTitle(transcript.FirstPromptAfter(f.path, f.offset, firstPromptMax))
 	}
 	return strings.TrimSpace(name)
 }

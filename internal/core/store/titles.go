@@ -15,12 +15,13 @@ func (t *Tx) HasInbound(convID int64, extMsgID string) (bool, error) {
 	return hit != 0, err
 }
 
-// SourcePath is the path of the conversation's first local rollout ("" when
-// none).
-func (t *Tx) SourcePath(convID int64) (string, error) {
-	var path string
-	err := t.row(`SELECT COALESCE((SELECT path FROM transcript_sources WHERE conv_id = ? ORDER BY id LIMIT 1), '')`, convID).Scan(&path)
-	return path, err
+// SessionTitleSource returns the first rollout and the visible title range.
+func (t *Tx) SessionTitleSource(convID int64) (path string, offset int64, excluded bool, err error) {
+	err = t.row(`SELECT COALESCE(s.path,''), COALESCE(e.resume_offset,0), e.cwd IS NOT NULL
+		FROM (SELECT 1) LEFT JOIN transcript_sources s ON s.id=(
+			SELECT id FROM transcript_sources WHERE conv_id=? ORDER BY id LIMIT 1)
+		LEFT JOIN excluded_transcript_sources e ON e.source_id=s.id`, convID).Scan(&path, &offset, &excluded)
+	return
 }
 
 // FirstPrompt is the body of the conversation's first prompt from the

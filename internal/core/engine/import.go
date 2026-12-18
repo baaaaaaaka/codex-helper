@@ -73,6 +73,7 @@ type importState struct {
 }
 
 var errImportRunning = errors.New("history import is still running")
+var errSessionExcluded = errors.New("this session directory is excluded from Teams history")
 
 func mirrorNSKey(src int64) string  { return fmt.Sprintf("%s%d", metaMirrorNSPrefix, src) }
 func importedKey(conv int64) string { return fmt.Sprintf("%s%d", metaImportedPrefix, conv) }
@@ -134,6 +135,15 @@ func (e *Engine) importIndexed(conv int64) bool {
 // the file end when the job is applied. Path may be empty when the thread
 // already has a transcript source.
 func (e *Engine) queueImport(tx *store.Tx, job importJob) (int64, error) {
+	if len(e.cfg.SessionExclusions) != 0 {
+		thread, _, err := tx.Thread(job.Conv)
+		if err != nil {
+			return 0, err
+		}
+		if e.cfg.SessionExclusions.Matches(thread.Cwd) {
+			return 0, errSessionExcluded
+		}
+	}
 	// Retire only this conversation's stale job. Unrelated active jobs need
 	// neither loading nor rewriting when a new import is queued.
 	if prev, ok, err := tx.ImportJobForConv(job.Conv); err != nil {
@@ -832,6 +842,10 @@ func (e *Engine) cmdPublishHistory(j cmdJob, cs *convState, arg string) {
 			}
 		}
 		e.reply(j, text, nil)
+		return
+	}
+	if e.sourceDirectoryExcluded(src) {
+		e.reply(j, "This session directory is excluded from Teams history.", nil)
 		return
 	}
 	info, err := e.statFile(src.Path)

@@ -88,6 +88,10 @@ func (e *Engine) cmdFork(ctx context.Context, j cmdJob, cs *convState) {
 	e.mu.Lock()
 	label, threadID, cwd, running := cs.label, cs.threadID, cs.cwd, cs.running != nil
 	e.mu.Unlock()
+	if e.cfg.SessionExclusions.Matches(cwd) {
+		e.reply(j, "This session directory is excluded from Teams history.", nil)
+		return
+	}
 	machine := e.machineLabel() // reads the store: not inside a transaction
 	if threadID == "" {
 		e.reply(j, "Nothing to fork yet: "+label+" has no Codex conversation. Send a request first.", nil)
