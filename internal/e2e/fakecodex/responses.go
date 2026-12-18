@@ -204,16 +204,13 @@ func (r *Responses) serve(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	set(func() { rec.Status = 200 })
-	fl, _ := w.(http.Flusher)
+	controller := http.NewResponseController(w)
 	send := func(v map[string]any) bool {
 		data, _ := json.Marshal(v)
 		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", v["type"], data); err != nil {
 			return false
 		}
-		if fl != nil {
-			fl.Flush()
-		}
-		return true
+		return controller.Flush() == nil
 	}
 	send(map[string]any{"type": "response.created", "response": map[string]any{"id": respID}})
 	if tool != nil {
@@ -310,7 +307,9 @@ func (r *Responses) serve(w http.ResponseWriter, req *http.Request) {
 		"usage": map[string]any{"input_tokens": 10, "input_tokens_details": map[string]any{"cached_tokens": 0}, "output_tokens": 5, "output_tokens_details": map[string]any{"reasoning_tokens": 0}, "total_tokens": 15},
 	}})
 	set(func() {
-		rec.Finished = ok && req.Context().Err() == nil
+		// A client can close the stream immediately after reading the terminal
+		// event. The flush result records whether that event was sent.
+		rec.Finished = ok
 		if !rec.Finished {
 			rec.Cancelled = true
 			rec.Note = "write failed after release"
