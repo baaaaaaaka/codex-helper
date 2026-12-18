@@ -16,35 +16,57 @@ import (
 // in Teams in the same order as the prompts.
 func TestR06_AnswersInOrder(t *testing.T) {
 	harness.Parallel(t)
-	const queuePrefix = "   | <p>helper queue Step 2: E2E-R6-second-2</p>\n   | <hr/>\n   | <p><strong>🔧 Helper:</strong></p>\n"
-	const beforeStart = "   | <p>⏳ <strong>Queued.</strong> Your request will run when the current work in this chat finishes, behind 1 other queued request.</p>\n   | <p>To cancel it: <code>helper cancel</code> (cancels the newest queued request).</p>\n"
-	const afterStart = "   | <p>⏳ <strong>Queued.</strong> Your request will run after the current one finishes.</p>\n   | <p><strong>Running now:</strong> Step 1: E2E-R6-first-1</p>\n   | <p>To cancel it: <code>helper cancel</code> (cancels the newest queued request). To interrupt the running one: <code>helper cancel running</code>.</p>\n"
+	queueMask := func(prompt, before, after string) harness.Mask {
+		prefix := "   | <p>" + prompt + "</p>\n   | <hr/>\n   | <p><strong>🔧 Helper:</strong></p>\n"
+		const queued = "   | <p>⏳ <strong>Queued.</strong> Your request will run "
+		const cancel = "   | <p>To cancel it: <code>helper cancel</code> (cancels the newest queued request)."
+		beforeStart := queued + "when the current work in this chat finishes" + before + ".</p>\n" + cancel + "</p>\n"
+		afterStart := queued + "after the current one finishes" + after + ".</p>\n" +
+			"   | <p><strong>Running now:</strong> Step 1: E2E-R6-first-1</p>\n" +
+			cancel + " To interrupt the running one: <code>helper cancel running</code>.</p>\n"
+		return harness.Mask{
+			Pattern: regexp.MustCompile(regexp.QuoteMeta(prefix) + "(?:" + regexp.QuoteMeta(beforeStart) + "|" + regexp.QuoteMeta(afterStart) + ")"),
+			Replace: prefix + "   | <queue status depends on when the first turn starts>\n",
+			Reason:  "the first turn can start before or after the queued request is acknowledged",
+		}
+	}
 	s := harness.NewScenario(t, "R-6", harness.Options{
 		Guarantees: []string{"R-6", "R-30", "R-3"},
 		Title:      "three prompts in one chat are executed FIFO and answered in order",
-		Golden: harness.GoldenOptions{Masks: []harness.Mask{{
-			Pattern: regexp.MustCompile(regexp.QuoteMeta(queuePrefix) + "(?:" + regexp.QuoteMeta(beforeStart) + "|" + regexp.QuoteMeta(afterStart) + ")"),
-			Replace: queuePrefix + "   | <queue status depends on when the first turn starts>\n",
-			Reason:  "the first turn can start before or after the second request is acknowledged",
-		}}},
+		Golden: harness.GoldenOptions{Masks: []harness.Mask{
+			queueMask("helper queue Step 2: E2E-R6-second-2", ", behind 1 other queued request", ""),
+			queueMask("helper queue Step 3: E2E-R6-third-3", ", behind 2 other queued requests", ", behind 1 other queued request"),
+		}},
 	})
 	defer s.Finish()
-	// Make each turn take a little time so later prompts arrive while
-	// earlier ones are running.
-	s.Codex.SetScript(func(harness.CodexCall) harness.CodexBehavior {
-		return harness.CodexBehavior{Delay: 700 * time.Millisecond}
+	tokens := []string{s.Token("first"), s.Token("second"), s.Token("third")}
+	s.Codex.SetScript(func(call harness.CodexCall) harness.CodexBehavior {
+		return harness.CodexBehavior{Block: call.HasToken(tokens[0]), Delay: 700 * time.Millisecond}
 	})
 
 	control := steps.ReadyControlChat(s)
 	work, _ := steps.NewWorkChat(s, control, "r06")
 
-	tokens := []string{s.Token("first"), s.Token("second"), s.Token("third")}
 	for i, tok := range tokens {
 		if _, err := s.Graph.PostAsUser(work.ID, fmt.Sprintf("helper queue Step %d: %s", i+1, tok)); err != nil {
 			t.Fatalf("post: %v", err)
 		}
 		time.Sleep(150 * time.Millisecond) // distinct Teams timestamps, same poll window
 	}
+	s.WaitFor("both later requests acknowledged as queued", steps.AnswerTimeout, func() (bool, string) {
+		var queued int
+		for _, msg := range s.Graph.Messages(work.ID) {
+			text := msg.PlainText()
+			if strings.Contains(text, "Queued.") && (strings.Contains(text, tokens[1]) || strings.Contains(text, tokens[2])) {
+				queued++
+			}
+		}
+		return queued == 2, fmt.Sprintf("%d/2 queued", queued)
+	})
+	if !s.WaitCodexCalls(tokens[0], 1, steps.AnswerTimeout) {
+		return
+	}
+	s.Codex.Release(s.Codex.CallsWithToken(tokens[0])[0].Seq)
 	s.WaitFor("all three answers posted", 60*time.Second, func() (bool, string) {
 		done := 0
 		for _, tok := range tokens {
