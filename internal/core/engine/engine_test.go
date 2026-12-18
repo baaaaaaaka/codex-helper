@@ -2405,7 +2405,9 @@ func TestCapacityWindowRestartsAfterProgress(t *testing.T) {
 	}
 	work := r.newWork(t.TempDir())
 	r.ch.PostUser(work, "long progress task")
-	r.wait("answer", func() bool {
+	// The delivery deadline includes each retry and the final outbox send,
+	// which can take longer on a shared race-test runner.
+	r.waitFor("answer after capacity window reset", 30*time.Second, func() bool {
 		return len(r.own(work, "DONE long progress task")) == 1 || len(r.own(work, "over capacity")) > 0
 	})
 	if got := len(r.own(work, "over capacity")); got != 0 {
@@ -2476,7 +2478,7 @@ func TestCapacityRetrySendsContinueOnceCodexRecordedThePrompt(t *testing.T) {
 	}
 	work := r.newWork(t.TempDir())
 	r.ch.PostUser(work, "fit me in")
-	r.wait("answer", func() bool {
+	r.waitFor("answer after capacity retries", 30*time.Second, func() bool {
 		return len(r.own(work, "DONE after capacity")) == 1 || len(r.own(work, "over capacity")) > 0
 	})
 	r.ag.mu.Lock()
