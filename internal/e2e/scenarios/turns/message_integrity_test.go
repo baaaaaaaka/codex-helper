@@ -2,6 +2,7 @@ package turns
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -75,7 +76,16 @@ func TestProgressIntegrityUnderThrottleAndRestart(t *testing.T) {
 
 func TestAcceptedProgressBatchCrashRecovery(t *testing.T) {
 	harness.Parallel(t)
-	s := harness.NewScenario(t, "TURN-PROGRESS-BATCH-CRASH", harness.Options{Guarantees: []string{"R-1", "R-2", "R-5"}, Title: "a merged progress POST accepted before helper crash resolves once and keeps every member", Budget: 100 * time.Second})
+	s := harness.NewScenario(t, "TURN-PROGRESS-BATCH-CRASH", harness.Options{
+		Guarantees: []string{"R-1", "R-2", "R-5"},
+		Title:      "a merged progress POST accepted before helper crash resolves once and keeps every member",
+		Budget:     100 * time.Second,
+		Golden: harness.GoldenOptions{Masks: []harness.Mask{{
+			Pattern: regexp.MustCompile(`\(message reference \d+\)`),
+			Replace: `(message reference <id>)`,
+			Reason:  "the held progress batch outbox row id depends on how many earlier progress items flushed before the merged batch",
+		}}},
+	})
 	defer s.Finish()
 	tok := s.Token("crashbatch")
 	answer := "Done " + s.Token("crashfinal")

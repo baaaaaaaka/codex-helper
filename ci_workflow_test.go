@@ -113,12 +113,14 @@ func TestCIWorkflowPullRequestTierRunsEverySuiteWithoutWeakeningRequiredChecks(t
 
 	platforms := workflowJobBlock(t, workflow, "unit-windows-macos")
 	requireStepContains(t, platforms,
-		"os: [windows-latest, macos-latest]",
-		"partition: [0, 1]",
+		"os: windows-latest",
+		"os: macos-latest",
+		"partition_count: 2",
+		"partition_count: 1",
 	)
 	platformTest := workflowStepBlock(t, platforms, "go test")
 	requireStepContains(t, platformTest,
-		"go run ./scripts/ci/run_full_go_test_shards.go -timeout=20m -parallel=16 -shards=16 -partition-count=2 -partition-index=\"${{ matrix.partition }}\" \"${exclude[@]}\"",
+		"go run ./scripts/ci/run_full_go_test_shards.go -timeout=20m -workers=2 -parallel=8 -shards=16 -partition-count=\"${{ matrix.partition_count }}\" -partition-index=\"${{ matrix.partition }}\" \"${exclude[@]}\"",
 		"-exclude-prefix=github.com/baaaaaaaka/codex-helper/internal/e2e/scenarios/",
 		"Test/Example/Fuzz",
 	)
@@ -129,7 +131,7 @@ func TestCIWorkflowPullRequestTierRunsEverySuiteWithoutWeakeningRequiredChecks(t
 	)
 
 	aggregate := workflowJobBlock(t, workflow, "test")
-	requireStepContains(t, aggregate, "name: Test", "if: ${{ always() }}")
+	requireStepContains(t, aggregate, "name: Test", "if: ${{ !cancelled() && always() }}")
 	for _, job := range []string{"lint", "cross-build", "unit-linux", "race-core", "e2e", "unit-windows-macos"} {
 		requireStepContains(t, aggregate,
 			"      - "+job+"\n",
@@ -207,7 +209,7 @@ func TestNightlyWorkflowKeepsSlowTierChecksAndGatesReleases(t *testing.T) {
 	race := workflowJobBlock(t, workflow, "race-test")
 	requireStepContains(t, race,
 		"partition: [0, 1, 2, 3]",
-		"go run ./scripts/ci/run_full_go_test_shards.go -race -timeout=30m -parallel=16 -shards=16 -partition-count=4 -partition-index=\"${{ matrix.partition }}\" -exclude-prefix=github.com/baaaaaaaka/codex-helper/internal/e2e/scenarios/",
+		"go run ./scripts/ci/run_full_go_test_shards.go -race -timeout=30m -workers=2 -parallel=4 -shards=16 -partition-count=4 -partition-index=\"${{ matrix.partition }}\" -exclude-prefix=github.com/baaaaaaaka/codex-helper/internal/e2e/scenarios/",
 	)
 	requireStepContains(t, workflowJobBlock(t, workflow, "windows-proxy-lifecycle"),
 		"go test -p=1 ./internal/helperruntime -count=1 -run '^TestRuntimeProcessIdentityWindows$' -v",
@@ -215,6 +217,13 @@ func TestNightlyWorkflowKeepsSlowTierChecksAndGatesReleases(t *testing.T) {
 	requireStepContains(t, workflowJobBlock(t, workflow, "proxy-recovery-soak"), "-count=5")
 	requireStepContains(t, workflowJobBlock(t, workflow, "proxy-recovery-docker"), "bash scripts/ci/proxy_recovery_docker_smoke.sh")
 	requireStepContains(t, workflowJobBlock(t, workflow, "codex-runtime-contract"), `codex-version: ["0.131.0", "latest"]`)
+	requireStepContains(t, workflowJobBlock(t, workflow, "macos-contracts"),
+		"runs-on: macos-latest",
+		"Script unit tests (macOS)",
+		"macOS unprivileged proxy fault matrix",
+		"for codex_version in 0.131.0 latest;",
+		"Voice assets (macos-arm64)",
+	)
 
 	distro := workflowJobBlock(t, workflow, "linux-distro-smoke")
 	requireStepContains(t, distro,
@@ -230,11 +239,11 @@ func TestNightlyWorkflowKeepsSlowTierChecksAndGatesReleases(t *testing.T) {
 	)
 
 	aggregate := workflowJobBlock(t, workflow, "nightly")
-	requireStepContains(t, aggregate, "if: ${{ always() }}")
+	requireStepContains(t, aggregate, "if: ${{ !cancelled() && always() }}")
 	for _, job := range []string{
 		"platform-integration", "race-test", "proxy-recovery-loopback", "windows-proxy-lifecycle",
 		"proxy-recovery-docker", "proxy-recovery-soak", "codex-runtime-contract",
-		"linux-distro-smoke-build", "linux-distro-smoke",
+		"linux-distro-smoke-build", "linux-distro-smoke", "macos-contracts",
 	} {
 		requireStepContains(t, aggregate,
 			"      - "+job+"\n",
