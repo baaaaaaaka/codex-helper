@@ -43,7 +43,7 @@ func (e *Engine) answerModel(ctx context.Context, conv int64, thread, turn, path
 			return err
 		})
 	}
-	ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, max(50*time.Millisecond, e.t.answerModelLookup))
 	defer cancel()
 	if path == "" {
 		path = transcript.RecentRollout(ctx, e.cfg.SessionsDir, thread)

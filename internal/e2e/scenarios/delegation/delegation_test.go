@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/baaaaaaaka/codex-helper/internal/e2e/fakecodex"
 	"github.com/baaaaaaaka/codex-helper/internal/e2e/harness"
 )
 
@@ -307,7 +308,28 @@ func TestDelegationRestartMidTask(t *testing.T) {
 	if !ok {
 		return
 	}
-	s.WaitCodexCalls(tok, 1, 60*time.Second)
+	// The call log records turn/start before the app server persists the
+	// turn. Stop only after Codex can recover this exact in-progress turn.
+	disk := fakecodex.Store{Dir: filepath.Join(s.Env.CodexHome, "e2e-fakecodex")}
+	if !s.WaitFor("Codex has recorded the running delegated turn", 60*time.Second, func() (bool, string) {
+		calls := s.Codex.CallsWithToken(tok)
+		if len(calls) != 1 {
+			return false, fmt.Sprintf("%d calls", len(calls))
+		}
+		call := calls[0]
+		thread, err := disk.Load(call.ThreadID)
+		if err != nil {
+			return false, err.Error()
+		}
+		for _, turn := range thread.Turns {
+			if turn.ID == call.TurnID {
+				return turn.Status == fakecodex.StatusInProgress, turn.Status
+			}
+		}
+		return false, "the turn has not been saved"
+	}) {
+		return
+	}
 
 	s.StopSUT()
 	var r resolveResult

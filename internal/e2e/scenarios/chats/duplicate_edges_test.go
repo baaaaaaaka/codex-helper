@@ -3,7 +3,6 @@ package chats
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,11 +25,6 @@ func TestDuplicateGuardEdges(t *testing.T) {
 		Title:      "duplicate guard: repeat after the window runs; repeat of a failed prompt runs; same caption with a different image runs; other chat runs; plain repeat is ignored",
 		Budget:     120 * time.Second,
 		Seam:       harness.Seam{Knobs: map[string]string{"DuplicateFor": "6s"}},
-		Golden: harness.GoldenOptions{Masks: []harness.Mask{{
-			Pattern: regexp.MustCompile(`(answer for E2E-DUPEDGE-plain-2</p>\n   \| <hr/>\n   \| <p><strong>🔧 Helper:</strong> model - )(unknown|gpt-5-codex, effort - medium, tier - standard)</p>`),
-			Replace: "${1}<reported-model></p>",
-			Reason:  "the plain repeat answer can arrive before the fake runner reports model metadata; the scenario checks which turns run",
-		}}},
 	})
 	defer s.Finish()
 	failTok := s.Token("fails")

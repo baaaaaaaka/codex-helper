@@ -83,6 +83,8 @@ type Timing struct {
 	// RetryStatus is the minimum gap between two "Codex is reconnecting"
 	// statuses of one turn (v0.1.20 codexStreamRetryStatusRepeatDelay).
 	RetryStatus time.Duration
+
+	answerModelLookup time.Duration // lookup budget in the test timing profile
 }
 
 // ProductionTiming are the CORE-DESIGN values.
@@ -126,6 +128,9 @@ func FastTiming(base time.Duration) Timing {
 	t.MirrorStat, t.Discovery, t.FullWalk = base, 2*base, 20*base
 	t.MirrorHotFor, t.MirrorIdleStat, t.MirrorParkedStat = 300*base, 15*base, 30*base
 	t.TurnPoll = 2 * time.Second
+	// Hosted test runners can be descheduled longer than the production
+	// budget while resolving a fake rollout. Keep the same evidence checks.
+	t.answerModelLookup = time.Second
 	t.ResolveDelay = 500 * time.Millisecond
 	t.ResolveAbsent = 3 * time.Second
 	t.Maintenance = 10 * time.Second
