@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/baaaaaaaka/codex-helper/internal/core/store"
 	"github.com/baaaaaaaka/codex-helper/internal/e2e/rollout"
@@ -15,19 +17,38 @@ func TestSessionExclusionBlocksDiscoveryAndContinue(t *testing.T) {
 		c.SessionExclusions = sessionexclude.Roots{root}
 	})
 	r.mirrorInitialised()
-	write := func(cwd, prompt string) *rollout.Writer {
+	stage := t.TempDir()
+	write := func(id, cwd, prompt string) *rollout.Writer {
 		t.Helper()
-		w, err := rollout.New(sessions, cwd, rollout.Options{})
+		w, err := rollout.New(stage, cwd, rollout.Options{ID: id})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := w.AppendTurn(rollout.Turn{Prompt: prompt, Answer: prompt + " answer"}); err != nil {
 			t.Fatal(err)
 		}
+		// Publish a complete rollout, with a file timestamp past the service
+		// baseline even on filesystems with coarse timestamp resolution.
+		publishedAt := time.Now().Add(time.Second)
+		if err := os.Chtimes(w.Path, publishedAt, publishedAt); err != nil {
+			t.Fatal(err)
+		}
+		relative, err := filepath.Rel(stage, w.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(sessions, relative)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(w.Path, dest); err != nil {
+			t.Fatal(err)
+		}
+		w.Path = dest
 		return w
 	}
-	hidden := write(filepath.Join(root, "nested"), "hidden local")
-	visible := write(root+"-copy", "visible local")
+	hidden := write("00000000-0000-7000-8000-000000000001", filepath.Join(root, "nested"), "hidden local")
+	visible := write("00000000-0000-7000-8000-000000000002", root+"-copy", "visible local")
 	work := r.localChat()
 	r.wait("visible mirror", func() bool { return len(r.own(work, "visible local answer")) == 1 })
 	r.wait("hidden source classified", func() bool {
