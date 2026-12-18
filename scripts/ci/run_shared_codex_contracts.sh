@@ -21,15 +21,23 @@ CGO_ENABLED=0 go test -c -o "$contract_scratch/agent" ./internal/core/codexagent
 CGO_ENABLED=0 go build -o "$contract_scratch/cxp" ./cmd/codex-proxy
 # A renamed or platform-excluded acceptance test must not become a green
 # "no tests to run" result. Listing tests does not start any native processes.
-"$contract_scratch/probe" -test.list '^TestRealCodexNewChatTUI$' | grep -qx TestRealCodexNewChatTUI
-"$contract_scratch/probe" -test.list '^TestRealCodexAAASharedTUI$' | grep -qx TestRealCodexAAASharedTUI
-"$contract_scratch/probe" -test.list '^TestRealCodexGatewayRecoveryTUI$' | grep -qx TestRealCodexGatewayRecoveryTUI
-"$contract_scratch/agent" -test.list '^TestRealCodexSharedTUIThreadBinding$' | grep -qx TestRealCodexSharedTUIThreadBinding
+require_listed_test() {
+  local bin="$1"
+  local test_name="$2"
+  local listed
+  listed="$("$bin" -test.list "^${test_name}$")"
+  grep -qx -- "$test_name" <<<"$listed"
+}
+
+require_listed_test "$contract_scratch/probe" TestRealCodexNewChatTUI
+require_listed_test "$contract_scratch/probe" TestRealCodexAAASharedTUI
+require_listed_test "$contract_scratch/probe" TestRealCodexGatewayRecoveryTUI
+require_listed_test "$contract_scratch/agent" TestRealCodexSharedTUIThreadBinding
 for critical_test in TestRealCodexGoalDisabledStop TestRealCodexGoalReadDoesNotLoadExecution TestRealCodexGoalSwitchAndPause; do
- "$contract_scratch/agent" -test.list "^${critical_test}$" | grep -qx "$critical_test"
+  require_listed_test "$contract_scratch/agent" "$critical_test"
 done
 for critical_test in TestRealCodexSharedModelSwitch TestRealCodexSharedSwitchInputBoundary TestRealCodexSharedObserveSteer TestRealCodexGoalReadWithoutResume; do
- "$contract_scratch/client" -test.list "^${critical_test}$" | grep -qx "$critical_test"
+  require_listed_test "$contract_scratch/client" "$critical_test"
 done
 for contract_suite in probe client agent; do
   docker run --rm --network none \
