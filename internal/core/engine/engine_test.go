@@ -1147,14 +1147,37 @@ func TestSlowCommandDoesNotBlockCancelOrOtherChats(t *testing.T) {
 // R-19 / F-TRN-18: the recurring status changes to stuck wording at the
 // first scheduled send after the threshold, and never stops the turn.
 func TestSilentTurnHintsAndIsNeverStopped(t *testing.T) {
+	var elapsed atomic.Int64
 	r := newRig(t, func(c *Config) {
-		c.Timing.SilenceHint, c.Timing.SilenceRepeat, c.Timing.SilenceStuck = 400*time.Millisecond, 2*time.Second, 900*time.Millisecond
+		c.Now = func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) }
+		c.Timing.SilenceHint = 10 * time.Second
+		c.Timing.SilenceRepeat = 40 * time.Second
+		c.Timing.SilenceStuck = 30 * time.Second
 	})
+	started := make(chan struct{})
 	r.ag.mu.Lock()
 	r.ag.block["hang forever"] = make(chan struct{})
+	r.ag.during = func(req TurnRequest, _ TurnHooks) {
+		if req.Text == "hang forever" {
+			close(started)
+		}
+	}
 	r.ag.mu.Unlock()
 	work := r.newWork(t.TempDir())
 	r.ch.PostUser(work, "hang forever")
+	r.wait("silent turn started", func() bool {
+		select {
+		case <-started:
+			return true
+		default:
+			return false
+		}
+	})
+	// Advance one stage at a time so a slow runner cannot add another
+	// recurring notice while the explicit cancellation is being processed.
+	elapsed.Add(int64(11 * time.Second))
+	r.wait("regular silence hint", func() bool { return len(r.own(work, "Still working. No new Codex update yet")) == 1 })
+	elapsed.Add(int64(41 * time.Second))
 	r.wait("stuck hint", func() bool { return len(r.own(work, "It may be stuck")) == 1 })
 	time.Sleep(500 * time.Millisecond) // the turn remains running after the stuck notice
 	if n := len(r.own(work, "canceled")) + len(r.own(work, "interrupted")) + len(r.own(work, "stopped")); n != 0 {
