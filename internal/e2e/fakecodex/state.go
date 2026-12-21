@@ -24,6 +24,8 @@ type Thread struct {
 	ID          string  `json:"id"`
 	Cwd         string  `json:"cwd"`
 	Name        string  `json:"name,omitempty"`
+	Model       string  `json:"model,omitempty"`
+	Effort      string  `json:"effort,omitempty"`
 	CreatedAt   int64   `json:"createdAt"`
 	UpdatedAt   int64   `json:"updatedAt"`
 	RolloutPath string  `json:"rolloutPath,omitempty"`

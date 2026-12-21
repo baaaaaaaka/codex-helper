@@ -83,6 +83,7 @@
    | Target model: Codex Official (<code>gpt-5-mini</code>)<br>
    | Target effort: <code>low</code><br>
    | Selection: chat override<br>
+   | Previous settings: gpt-5-codex / medium.<br>
    | The active task will stop and continue automatically with these settings.</p>
 -- <msg:6> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>

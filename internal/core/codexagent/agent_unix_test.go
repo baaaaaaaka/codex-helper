@@ -347,7 +347,7 @@ func TestGoalInfoAndStopGoal(t *testing.T) {
 // default effort, not the model Codex's config.toml would pick, which
 // model/list does not mark as its default (field report 2026-11-07: the
 // chat showed one model and ran another).
-func TestTurnSendsTheModelTheChatShows(t *testing.T) {
+func TestFirstTurnUsesTheModelTheChatShows(t *testing.T) {
 	brain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/begin":
@@ -379,21 +379,21 @@ func TestTurnSendsTheModelTheChatShows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var thread string
-	run := func(model, effort string) engine.TurnInfo {
+	run := func(conv int64, model, effort string) engine.TurnInfo {
 		t.Helper()
-		out, err := a.Run(ctx, engine.TurnRequest{ConvID: 1, ThreadID: thread, Cwd: home, Model: model, Effort: effort, TurnKey: "k-" + model + effort, Text: "hello"}, engine.TurnHooks{
+		var thread string
+		out, err := a.Run(ctx, engine.TurnRequest{ConvID: conv, Cwd: home, Model: model, Effort: effort, TurnKey: "k-" + model + effort, Text: "hello"}, engine.TurnHooks{
 			ThreadStarted: func(id string) error { thread = id; return nil },
 		})
 		if err != nil || out.Status != engine.StatusCompleted {
 			t.Fatalf("turn: %+v %v", out, err)
 		}
-		return a.Info(1, thread)
+		return a.Info(conv, thread)
 	}
 	cases := []struct{ model, effort string }{{"", ""}, {"gpt-5-mini", ""}, {"", "high"}}
-	for _, c := range cases {
+	for idx, c := range cases {
 		wantModel, wantEffort := engine.TurnSettings(models, c.model, c.effort)
-		if i := run(c.model, c.effort); i.Model != wantModel || i.Effort != wantEffort {
+		if i := run(int64(idx+1), c.model, c.effort); i.Model != wantModel || i.Effort != wantEffort {
 			t.Fatalf("turn with model %q effort %q ran %s/%s, the chat shows %s/%s", c.model, c.effort, i.Model, i.Effort, wantModel, wantEffort)
 		}
 	}

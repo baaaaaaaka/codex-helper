@@ -31,9 +31,7 @@ func TestTurnReloadsOnlyAfterMissingThreadRejection(t *testing.T) {
 		{"resume failed", false, []reply{rejected, {method: "thread/resume", err: missing}}, ""},
 		{"different thread", false, []reply{{method: "turn/start", err: `{"code":-32600,"message":"thread not found: other"}`}}, ""},
 		{"queued input", true, []reply{
-			{method: "thread/settings/update", result: "{}"},
 			{method: "thread/queue/add", err: missing}, resume,
-			{method: "thread/settings/update", result: "{}"},
 			{method: "thread/queue/add", result: `{"queuedSubmission":{"id":"queued"}}`},
 			{method: "thread/queue/start", err: missing},
 		}, "started"},

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/baaaaaaaka/codex-helper/internal/e2e/fakecodex"
 	"github.com/baaaaaaaka/codex-helper/internal/e2e/fakegraph"
 	"github.com/baaaaaaaka/codex-helper/internal/e2e/harness"
 	_ "modernc.org/sqlite"
@@ -175,8 +177,62 @@ func testRealCodexNewChatTUI(t *testing.T, aaa bool) {
 			t.Fatal("AAA leaked approval to native TUI")
 		}
 	}
+	const teamsPrompt = "native-window-0-from-teams"
+	if !aaa {
+		var chat string
+		waitNative(t, ctx, "Teams mirror of the first TUI turn", func() bool {
+			for _, message := range fg.AllMessages() {
+				if strings.Contains(message.PlainText(), "ANSWER(native-window-0-first)") {
+					chat = message.ChatID
+					return true
+				}
+			}
+			return false
+		})
+		if _, err := fg.PostAsUser(chat, "model status"); err != nil {
+			t.Fatal(err)
+		}
+		waitNative(t, ctx, "Teams reports the native thread model", func() bool {
+			for _, message := range fg.Messages(chat) {
+				reply := message.PlainText()
+				if strings.Contains(reply, "Selection: Codex thread") && strings.Contains(reply, "probe-model") {
+					return true
+				}
+			}
+			return false
+		})
+		if _, err := fg.PostAsUser(chat, teamsPrompt); err != nil {
+			t.Fatal(err)
+		}
+		waitNative(t, ctx, "Teams answer from the shared thread", func() bool {
+			for _, message := range fg.Messages(chat) {
+				if strings.Contains(message.PlainText(), "ANSWER(User message:\n"+teamsPrompt) {
+					return true
+				}
+			}
+			return false
+		})
+	}
 	windows[0].submit(t, ctx, "native-window-0-second")
 	waitNative(t, ctx, "second response in same TUI", func() bool { return strings.Contains(windows[0].text(), "ANSWER(native-window-0-second)") })
+	if !aaa {
+		var first, teams, second fakecodex.ResponsesRequest
+		for _, request := range resp.Requests() {
+			switch {
+			case strings.Contains(request.UserText, "native-window-0-second"):
+				second = request
+			case strings.Contains(request.UserText, teamsPrompt):
+				teams = request
+			case strings.Contains(request.UserText, "native-window-0-first"):
+				first = request
+			}
+		}
+		if first.Model == "" || teams.Model != first.Model || teams.Effort != first.Effort ||
+			second.Model != first.Model || second.Effort != first.Effort {
+			t.Fatalf("model/effort changed across clients: TUI %s/%s, Teams %s/%s, TUI %s/%s",
+				first.Model, first.Effort, teams.Model, teams.Effort, second.Model, second.Effort)
+		}
+	}
 	// Inspect only externally persisted state. No product imports or fake native
 	// app-server take part in these assertions.
 	var files []string
@@ -220,12 +276,20 @@ func testRealCodexNewChatTUI(t *testing.T, aaa bool) {
 				for _, part := range row.Payload.Item.Content {
 					parts = append(parts, part.Text)
 				}
-				inputs = append(inputs, strings.Join(parts, ""))
+				input := strings.Join(parts, "")
+				if strings.Contains(input, teamsPrompt) {
+					input = teamsPrompt
+				}
+				inputs = append(inputs, input)
 			}
 		}
 		want := []string{"native-window-1-first"}
 		if cwd == dirs[0] {
-			want = []string{"native-window-0-first", "native-window-0-second"}
+			want = []string{"native-window-0-first"}
+			if !aaa {
+				want = append(want, teamsPrompt)
+			}
+			want = append(want, "native-window-0-second")
 		} else if cwd != dirs[1] {
 			t.Fatalf("wrong cwd: %s", cwd)
 		}
@@ -265,11 +329,20 @@ func testRealCodexNewChatTUI(t *testing.T, aaa bool) {
 	var actual []string
 	for _, r := range resp.Requests() {
 		if len(r.Schema) == 0 {
-			actual = append(actual, r.UserText)
+			input := r.UserText
+			if strings.HasPrefix(input, "User message:\n"+teamsPrompt+"\n") {
+				input = teamsPrompt
+			}
+			actual = append(actual, input)
 		}
 	}
 	// The tool causes one model continuation in the first user turn.
-	if strings.Join(actual, "|") != "native-window-0-first|native-window-0-first|native-window-1-first|native-window-0-second|native-resumed-third" {
+	expected := []string{"native-window-0-first", "native-window-0-first", "native-window-1-first"}
+	if !aaa {
+		expected = append(expected, teamsPrompt)
+	}
+	expected = append(expected, "native-window-0-second", "native-resumed-third")
+	if !slices.Equal(actual, expected) {
 		t.Fatalf("hidden or repeated user input: %v", actual)
 	}
 	if !aaa {

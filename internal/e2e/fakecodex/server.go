@@ -296,6 +296,16 @@ func (s *server) dispatch(msg message) (any, *rpcError) {
 		}
 		now := time.Now().Unix()
 		t := &Thread{ID: newID(), Cwd: str("cwd"), CreatedAt: now, UpdatedAt: now, Turns: []*Turn{}}
+		settings := s.configSettings()
+		if model := str("model"); model != "" {
+			settings[0] = model
+		}
+		if config, ok := p["config"].(map[string]any); ok {
+			if effort, ok := config["model_reasoning_effort"].(string); ok {
+				settings[1] = effort
+			}
+		}
+		t.Model, t.Effort = settings[0], settings[1]
 		if err := s.cfg.Store.Save(t); err != nil {
 			return nil, invalid("thread/start: %v", err)
 		}
@@ -305,7 +315,7 @@ func (s *server) dispatch(msg message) (any, *rpcError) {
 		s.mcp[t.ID] = mcp
 		s.mu.Unlock()
 		s.notify("thread/started", map[string]any{"thread": threadJSON(t, false)})
-		return s.loadedResponse(t.ID, map[string]any{"thread": threadJSON(t, false), "cwd": t.Cwd}, str("model")), nil
+		return s.loadedResponse(t, map[string]any{"thread": s.threadView(t, false), "cwd": t.Cwd}), nil
 	case "thread/resume":
 		id := str("threadId")
 		t, err := s.cfg.Store.Load(id)
@@ -342,7 +352,7 @@ func (s *server) dispatch(msg message) (any, *rpcError) {
 		// Like Codex 0.166, the goal snapshot follows the resume.
 		defer s.goalSnapshot(id)
 		defer s.replayQuestions(id)
-		return s.loadedResponse(id, map[string]any{"thread": s.threadView(t, include), "cwd": t.Cwd}, ""), nil
+		return s.loadedResponse(t, map[string]any{"thread": s.threadView(t, include), "cwd": t.Cwd}), nil
 	case "thread/read":
 		t, err := s.current(str("threadId"))
 		if err != nil {
@@ -452,10 +462,7 @@ func (s *server) threadView(t *Thread, includeTurns bool) map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	view := threadJSON(t, includeTurns)
-	settings, ok := s.settings[t.ID]
-	if !ok {
-		settings = s.configSettings()
-	}
+	settings := s.threadSettingsLocked(t)
 	view["model"] = settings[0]
 	view["reasoningEffort"] = nil
 	if settings[1] != "" {
@@ -593,11 +600,14 @@ func (s *server) startTurn(p map[string]any) (any, *rpcError) {
 	model, _ := p["model"].(string)
 	effort, _ := p["effort"].(string)
 	s.applySettings(threadID, model, effort)
+	s.mu.Lock()
+	settings := s.threadSettingsLocked(t)
+	s.mu.Unlock()
 	turnID := newID()
 	plan, err := s.begin(BeginRequest{
 		Instance: s.cfg.Instance, Kind: s.cfg.Kind, Pid: os.Getpid(),
 		ThreadID: threadID, TurnID: turnID, ClientID: clientID, Cwd: cwd, Prompt: prompt, Images: images,
-		Model: model, Effort: effort, Exe: executable(), MCPServers: mcp,
+		Model: settings[0], Effort: settings[1], Exe: executable(), MCPServers: mcp,
 	})
 	if err != nil {
 		return nil, &rpcError{Code: -32603, Message: "fake codex brain unavailable: " + err.Error()}
@@ -630,10 +640,6 @@ func (s *server) startTurn(p map[string]any) (any, *rpcError) {
 	// Like Codex, the rollout gets the turn start and the user message
 	// right away; the rest is appended when the turn ends.
 	if w := s.rolloutLocked(t); w != nil {
-		settings, ok := s.settings[threadID]
-		if !ok {
-			settings = s.configSettings()
-		}
 		open, werr := w.BeginTurn(rollout.Turn{ID: turnID, ClientID: clientID, Prompt: prompt, GoalContinuation: goalContinuation,
 			Model: settings[0], Effort: settings[1]})
 		if werr != nil {
@@ -929,6 +935,8 @@ func (s *server) fork(p map[string]any) (any, *rpcError) {
 	now := time.Now().Unix()
 	child := &Thread{ID: newID(), Cwd: cwd, CreatedAt: now, UpdatedAt: now, ForkedFrom: parentID, Turns: []*Turn{}}
 	s.mu.Lock()
+	current := s.threadSettingsLocked(parent)
+	child.Model, child.Effort = current[0], current[1]
 	for _, turn := range parent.Turns {
 		if before != "" && turn.ID == before {
 			break
@@ -1083,21 +1091,21 @@ func (s *server) configSettings() [2]string {
 	return out
 }
 
-// loadedResponse completes a thread/start or thread/resume response with
-// the thread's model settings (model: thread/start's override): what it
-// ran with before, else the config's.
-func (s *server) loadedResponse(threadID string, res map[string]any, model string) map[string]any {
-	s.mu.Lock()
-	cur, ok := s.settings[threadID]
-	s.mu.Unlock()
-	if !ok {
-		cur = s.configSettings()
+func (s *server) threadSettingsLocked(t *Thread) [2]string {
+	if cur, ok := s.settings[t.ID]; ok {
+		return cur
 	}
-	if model != "" {
-		cur[0] = model
+	if t.Model != "" {
+		return [2]string{t.Model, t.Effort}
 	}
+	return s.configSettings()
+}
+
+// loadedResponse includes the thread's persisted settings after a cold resume.
+func (s *server) loadedResponse(t *Thread, res map[string]any) map[string]any {
 	s.mu.Lock()
-	s.settings[threadID] = cur
+	cur := s.threadSettingsLocked(t)
+	s.settings[t.ID] = cur
 	s.mu.Unlock()
 	res["model"], res["modelProvider"], res["reasoningEffort"] = cur[0], "openai", nil
 	if cur[1] != "" {
@@ -1197,6 +1205,12 @@ func (s *server) applySettings(threadID, model, effort string) {
 		next[1] = effort
 	}
 	s.settings[threadID] = next
+	if t := s.loaded[threadID]; t != nil && next != cur {
+		t.Model, t.Effort = next[0], next[1]
+		if err := s.cfg.Store.Save(t); err != nil {
+			fmt.Fprintf(s.cfg.Log, "fakecodex: save thread settings: %v\n", err)
+		}
+	}
 	s.mu.Unlock()
 	if next == cur {
 		return

@@ -142,7 +142,7 @@ func (e *Engine) cmdGoal(ctx context.Context, j cmdJob, cs *convState, arg strin
 			alreadyActive = cur.Status == GoalActive
 		}
 		g, err = ga.ActivateGoal(cctx, cs.id, threadID, cwd, objective,
-			selector(firstNonEmpty(th.PendingModel, th.Model)), firstNonEmpty(th.PendingEffort, th.Effort))
+			selector(th.PendingModel), th.PendingEffort)
 	}
 	if err != nil {
 		e.reply(j, goalFailed(err), nil)
@@ -158,6 +158,11 @@ func (e *Engine) cmdGoal(ctx context.Context, j cmdJob, cs *convState, arg strin
 			if ok && cur.Inbound > j.inbound {
 				superseded = true
 				return nil
+			}
+			if action == goalActivate && (th.PendingModel != "" || th.PendingEffort != "") {
+				if err := tx.ConfirmModelSettings(cs.id, threadID, th.SettingsVersion); err != nil {
+					return err
+				}
 			}
 			return tx.FinishGoalControl(cs.id, j.inbound)
 		})

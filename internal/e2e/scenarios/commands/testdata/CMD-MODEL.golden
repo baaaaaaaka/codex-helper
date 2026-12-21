@@ -159,8 +159,9 @@
    | <!-- codex-helper-outbox:<marker> --><p><strong>🔧 Helper:</strong></p>
    | <p>Model profile switched for this Work chat<br>
    | Target model: Codex Official (<code>gpt-5-mini</code>)<br>
-   | Target effort: <code>low</code><br>
+   | Target effort: <code>medium</code><br>
    | Selection: chat override<br>
+   | Previous settings: gpt-5-codex / medium.<br>
    | These settings apply when this chat next starts work.</p>
 -- <msg:13> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>
@@ -176,7 +177,7 @@
    | <!-- codex-helper-outbox:<marker> --><p><strong>🤖 ✅ Codex answer:</strong></p>
    | <p>E2EANSWER-<n> answer for E2E-CMDMODEL-mini-2</p>
    | <hr/>
-   | <p><strong>🔧 Helper:</strong> model - gpt-5-mini, effort - low, tier - standard</p>
+   | <p><strong>🔧 Helper:</strong> model - gpt-5-mini, effort - medium, tier - standard</p>
    | <p><strong>🔧 Helper:</strong> ✅ Codex finished responding.</p>
 -- <msg:15> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>
@@ -210,6 +211,7 @@
    | Target model: Codex Official (<code>gpt-5-codex</code>)<br>
    | Target effort: <code>medium</code><br>
    | Selection: chat override<br>
+   | Previous settings: gpt-5-mini / medium.<br>
    | These settings apply when this chat next starts work.</p>
 -- <msg:21> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>
@@ -237,8 +239,9 @@
    | <p>Model profile switched for this Work chat<br>
    | Target model: Codex Official (<code>gpt-5-mini</code>)<br>
    | Target effort: <code>low</code><br>
-   | Selection: chat override</p>
-   | <p>Your explicit reasoning effort <code>high</code> is not supported by the target model; it was reset to <code>low</code>.<br>
+   | Selection: chat override<br>
+   | Previous settings: gpt-5-codex / high.</p>
+   | <p>Your current reasoning effort <code>high</code> is not supported by the target model; it was reset to <code>low</code>.<br>
    | These settings apply when this chat next starts work.</p>
 -- <msg:25> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>
@@ -303,8 +306,9 @@
    | <!-- codex-helper-outbox:<marker> --><p><strong>🔧 Helper:</strong></p>
    | <p>Model profile switched for this Work chat<br>
    | Target model: Codex Official (<code>gpt-5-codex</code>)<br>
-   | Target effort: <code>medium</code><br>
+   | Target effort: <code>low</code><br>
    | Selection: global default<br>
+   | Previous settings: gpt-5-mini / low.<br>
    | These settings apply when this chat next starts work.</p>
 -- <msg:35> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>
@@ -320,7 +324,7 @@
    | <!-- codex-helper-outbox:<marker> --><p><strong>🤖 ✅ Codex answer:</strong></p>
    | <p>E2EANSWER-<n> answer for E2E-CMDMODEL-reset-3</p>
    | <hr/>
-   | <p><strong>🔧 Helper:</strong> model - gpt-5-codex, effort - medium, tier - standard</p>
+   | <p><strong>🔧 Helper:</strong> model - gpt-5-codex, effort - low, tier - standard</p>
    | <p><strong>🔧 Helper:</strong> ✅ Codex finished responding.</p>
 -- <msg:37> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>
@@ -392,7 +396,7 @@
    prompt| ```
    prompt|
    prompt| The directory is fixed for this Teams conversation. Use a new relative path for each newly generated file and leave it in place after listing it. Keep your normal answer visible; the helper will upload listed files separately when file-write auth is available.
-   turn model=gpt-5-mini effort=low: answered
+   turn model=gpt-5-mini effort=medium: answered
    prompt| User message:
    prompt| Please answer E2E-CMDMODEL-mini-2
    prompt|
@@ -415,7 +419,7 @@
    prompt| ```
    prompt|
    prompt| The directory is fixed for this Teams conversation. Use a new relative path for each newly generated file and leave it in place after listing it. Keep your normal answer visible; the helper will upload listed files separately when file-write auth is available.
-   turn model=gpt-5-codex effort=medium: answered
+   turn model=gpt-5-codex effort=low: answered
    prompt| User message:
    prompt| Please answer E2E-CMDMODEL-reset-3
    prompt|

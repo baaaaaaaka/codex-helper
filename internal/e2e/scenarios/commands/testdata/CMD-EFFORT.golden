@@ -233,7 +233,7 @@
    | <!-- codex-helper-outbox:<marker> --><p><strong>🔧 Helper:</strong></p>
    | <p>Current chat effort (Work)<br>
    | Effective for next turn: <code>low</code><br>
-   | Source: chat override<br>
+   | Source: Codex thread<br>
    | Applies to: turns that start after a change in this chat; an active task is interrupted and continued with the new settings.<br>
    | Model for this chat: <code>gpt-5-codex</code><br>
    | Model-advertised default: <code>medium</code><br>

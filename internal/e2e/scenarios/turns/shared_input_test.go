@@ -147,11 +147,18 @@ func TestSharedTeamsAndTUIInput(t *testing.T) {
 	s.WaitFor("native TUI input is mirrored during a helper execution", 20*time.Second, func() (bool, string) {
 		return len(s.SUTMessagesContaining(work.ID, local)) > 0, "TUI input not mirrored"
 	})
+	// An explicit native switch after enqueue applies when the queued input
+	// dispatches. Steering and queueing leave the settings of the active turn alone.
+	tui.call("thread/settings/update", map[string]any{"threadId": original.ThreadID, "model": "gpt-5-mini", "effort": "low"})
 	tui.close()
 	s.Codex.Release(original.Seq)
 	steps.WaitAnswered(s, work.ID, first, steps.AnswerTimeout)
 	steps.WaitAnswered(s, work.ID, queued, steps.AnswerTimeout)
-	s.Check("queue creates its own execution", len(s.Codex.CallsWithToken(queued)) == 1, "1", fmt.Sprint(len(s.Codex.CallsWithToken(queued))))
+	queuedCalls := s.Codex.CallsWithToken(queued)
+	s.Check("queue creates its own execution", len(queuedCalls) == 1, "1", fmt.Sprint(len(queuedCalls)))
+	s.Check("queue inherits the native settings when it dispatches",
+		len(queuedCalls) == 1 && queuedCalls[0].Model == "gpt-5-mini" && queuedCalls[0].Effort == "low",
+		"gpt-5-mini / low", fmt.Sprint(queuedCalls))
 
 	// The opposite direction: a native task is already running when Teams
 	// sends input. It is steered directly, with no helper-owned duplicate run.
@@ -159,6 +166,8 @@ func TestSharedTeamsAndTUIInput(t *testing.T) {
 	tui.call("turn/start", tuiInput(original.ThreadID, "Native task "+external, "tui-start"))
 	s.WaitCodexCalls(external, 1, steps.AnswerTimeout)
 	ext := s.Codex.CallsWithToken(external)[0]
+	s.Check("the next TUI turn keeps the native setting after the Teams queue",
+		ext.Model == "gpt-5-mini" && ext.Effort == "low", "gpt-5-mini / low", ext.Model+" / "+ext.Effort)
 	// The native prompt mirror and a later Teams acknowledgement use
 	// independent event paths. Observe the prompt before sending the next
 	// input so the transcript has a defined order without delaying production.

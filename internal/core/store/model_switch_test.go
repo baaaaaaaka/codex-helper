@@ -186,6 +186,62 @@ func TestModelSwitchMigrationPreservesExistingWork(t *testing.T) {
 	}))
 }
 
+func TestNativeSettingsMigrationRestoresOnlyUnfinishedSwitches(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v15.sqlite")
+	db, err := sql.Open("sqlite", path)
+	mustT(t, err)
+	for _, migration := range migrations[:15] {
+		for _, query := range migration {
+			_, err = db.Exec(query)
+			mustT(t, err)
+		}
+	}
+	_, err = db.Exec(fmt.Sprintf("PRAGMA application_id=%d", ApplicationID))
+	mustT(t, err)
+	_, err = db.Exec("PRAGMA user_version=15")
+	mustT(t, err)
+	for _, query := range []string{
+		`INSERT INTO conversations(id,label,kind,channel,state,created_at,updated_at)
+		 VALUES(1,'switch','work','teams','active',1,2),(2,'idle','work','teams','active',1,2)`,
+		`INSERT INTO threads(conv_id,thread_id,cwd,model,effort,updated_at,settings_version)
+		 VALUES(1,'first','/work','target','high',2,3),(2,'second','/work','stale','low',2,4)`,
+		`INSERT INTO turns(id,conv_id,turn_key,state,attempt,queued_at) VALUES(1,1,'old','interrupted',1,1)`,
+		`INSERT INTO model_switches(conv_id,source_turn,source_attempt,thread_id) VALUES(1,1,1,'first')`,
+	} {
+		_, err = db.Exec(query)
+		mustT(t, err)
+	}
+	mustT(t, db.Close())
+
+	s := openAt(t, path, newClock())
+	check := func(model, effort string) {
+		t.Helper()
+		mustT(t, s.Read(func(tx *Tx) error {
+			first, _, err := tx.Thread(1)
+			if err != nil {
+				return err
+			}
+			second, _, err := tx.Thread(2)
+			if err != nil {
+				return err
+			}
+			if first.PendingModel != model || first.PendingEffort != effort ||
+				second.PendingModel != "" || second.PendingEffort != "" {
+				t.Fatalf("unexpected pending settings: %+v %+v", first, second)
+			}
+			return nil
+		}))
+	}
+	check("target", "high")
+	_, err = s.Acquire(Ident{Host: "test", PID: 1, BootID: "test"})
+	mustT(t, err)
+	defer s.Release()
+	mustT(t, s.Update(func(tx *Tx) error { return tx.ConfirmModelSettings(1, "first", 2) }))
+	check("target", "high")
+	mustT(t, s.Update(func(tx *Tx) error { return tx.ConfirmModelSettings(1, "first", 3) }))
+	check("", "")
+}
+
 func BenchmarkModelSwitchIdleReads(b *testing.B) {
 	for _, history := range []int{0, 5000} {
 		b.Run(fmt.Sprint(history), func(b *testing.B) {

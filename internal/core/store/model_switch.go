@@ -138,3 +138,11 @@ func (t *Tx) moveUnacceptedInputs(from, to int64) error {
 	_, err := t.exec(`UPDATE continuation_inputs SET execution_id=? WHERE execution_id=? AND input_turn IN (SELECT id FROM turns WHERE state IN ('queued','starting','running'))`, to, from)
 	return err
 }
+
+// ConfirmModelSettings consumes only the intent this execution applied.
+func (t *Tx) ConfirmModelSettings(conv int64, thread string, version int64) error {
+	_, err := t.exec(`UPDATE threads SET pending_model=NULL,pending_effort=NULL
+		WHERE conv_id=? AND thread_id=? AND settings_version=? AND (pending_model IS NOT NULL OR pending_effort IS NOT NULL)`,
+		conv, thread, version)
+	return err
+}

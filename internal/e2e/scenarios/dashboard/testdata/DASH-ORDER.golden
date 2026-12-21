@@ -282,9 +282,9 @@
    | <p>Chat: Work<br>
    | Session: <code>s002</code><br>
    | Effective: Codex Official (<code>gpt-5-codex</code>)<br>
-   | Selector: <code>default (dynamic Codex account default)</code><br>
-   | Selection: global default<br>
-   | Effective effort: <code>medium</code> (Codex runtime default)<br>
+   | Selector: <code>official:gpt-5-codex</code><br>
+   | Selection: Codex thread<br>
+   | Effective effort: <code>medium</code> (Codex thread)<br>
    | Applies to: this chat; active work is interrupted and continued<br>
    | Global default for new chats: Codex Official (<code>gpt-5-codex</code>) (existing chats are unchanged)<br>
    | Model profile: Codex Official (<code>gpt-5-codex</code>)<br>

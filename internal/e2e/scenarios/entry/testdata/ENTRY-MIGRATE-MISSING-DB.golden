@@ -38,7 +38,7 @@
 
 == codex turns (per thread; threads by kind, directory and first prompt; turns in start order)
 -- thread <uuid:1> (work, cwd <root>/work)
-   turn model=gpt-5 effort=high: answered
+   turn model=gpt-5-codex: answered
    prompt| User message:
    prompt| Keep the original conversation E2E-ENTRYMIGRATEMISSINGDB-before-loss-1
    prompt|

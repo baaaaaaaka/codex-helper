@@ -484,8 +484,7 @@ func (e *Engine) controlRequest(tx *store.Tx, req TurnRequest, in store.Inbound,
 			return req, ctlRequest{}, err
 		}
 	}
-	req.Model = selector(firstNonEmpty(th.PendingModel, th.Model))
-	req.Effort = firstNonEmpty(th.PendingEffort, th.Effort, ctlEffortFallback)
+	setRequestSettings(&req, th, true)
 	if req.Cwd == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			req.Cwd = home

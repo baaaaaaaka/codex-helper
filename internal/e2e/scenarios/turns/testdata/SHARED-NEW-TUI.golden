@@ -48,5 +48,5 @@
 
 == codex turns (per thread; threads by kind, directory and first prompt; turns in start order)
 -- thread <uuid:1> (work, cwd <root>/work/new-tui)
-   turn: answered
+   turn model=gpt-5-codex: answered
    prompt| New local task E2E-SHAREDNEWTUI-local-1

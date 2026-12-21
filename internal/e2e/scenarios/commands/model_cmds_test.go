@@ -79,18 +79,18 @@ func TestModelCommands(t *testing.T) {
 	before, ok1 := ask(s, work.ID, "default")
 
 	expect(s, work.ID, "helper model switch gpt-5-mini", "Model profile switched for this Work chat",
-		"Target model: Codex Official (`gpt-5-mini`)", "Target effort: `low`", "Selection: chat override",
+		"Target model: Codex Official (`gpt-5-mini`)", "Target effort: `medium`", "Selection: chat override",
 		"These settings apply when this chat next starts work.")
 	mini, ok2 := ask(s, work.ID, "mini")
-	s.Check("the next turn runs on the chosen model with its default effort, on the same thread",
-		ok1 && ok2 && mini.Model == "gpt-5-mini" && mini.Effort == "low" && mini.ThreadID == before.ThreadID,
-		"gpt-5-mini, low, same thread", fmt.Sprintf("model=%q effort=%q thread %q -> %q", mini.Model, mini.Effort, before.ThreadID, mini.ThreadID))
+	s.Check("the next turn runs on the chosen model with the supported current effort, on the same thread",
+		ok1 && ok2 && mini.Model == "gpt-5-mini" && mini.Effort == "medium" && mini.ThreadID == before.ThreadID,
+		"gpt-5-mini, medium, same thread", fmt.Sprintf("model=%q effort=%q thread %q -> %q", mini.Model, mini.Effort, before.ThreadID, mini.ThreadID))
 	expect(s, work.ID, "helper model use gpt-5-mini", "Model profile already selected for this Work chat: Codex Official (`gpt-5-mini`)")
 	expect(s, work.ID, "helper effort set high", "is not supported by model", `reasoning effort "high" is not supported by model "gpt-5-mini"`, "available values: `low`, `medium`")
 	expect(s, work.ID, "helper model switch gpt-5-codex", "Model profile switched for this Work chat")
 	expect(s, work.ID, "helper effort high", "Reasoning effort updated for this Work chat", "Effective for next turn: `high`")
 	expect(s, work.ID, "helper model switch gpt-5-mini", "Model profile switched",
-		"Your explicit reasoning effort `high` is not supported by the target model; it was reset to `low`.")
+		"Your current reasoning effort `high` is not supported by the target model; it was reset to `low`.")
 	expect(s, work.ID, "helper model switch no-such-model", "Unknown model")
 	expect(s, work.ID, "helper model no-such-model", "Work chat model commands:", "`model fork <name>`")
 	expect(s, work.ID, "helper model switch", "usage: `model use <model> [effort]`")
@@ -100,8 +100,8 @@ func TestModelCommands(t *testing.T) {
 	back, ok3 := ask(s, work.ID, "reset")
 	// Codex keeps a turn's model for the thread's later turns, so the
 	// reset names the account default.
-	s.Check("after `model reset` the next turn runs on the account default", ok3 && back.Model == "gpt-5-codex" && back.Effort == "medium",
-		"gpt-5-codex, medium", fmt.Sprintf("model=%q effort=%q", back.Model, back.Effort))
+	s.Check("after `model reset` the next turn runs on the account default", ok3 && back.Model == "gpt-5-codex" && back.Effort == "low",
+		"gpt-5-codex, low", fmt.Sprintf("model=%q effort=%q", back.Model, back.Effort))
 
 	// `model fork <m>`: a new Work chat in the same directory, on a new
 	// thread, pinned to the model; the link comes back in this chat.
@@ -212,7 +212,7 @@ func TestEffortCommands(t *testing.T) {
 	hi, ok := askNotified(s, control.ID, work.ID, "high")
 	s.Check("the next turn runs at the chosen effort", ok && hi.Effort == "high", "effort high", fmt.Sprintf("effort=%q", hi.Effort))
 	expect(s, work.ID, "helper effort low", "Reasoning effort updated", "Previous: `high`", "Effective for next turn: `low`")
-	expect(s, work.ID, "helper model effort status", "Current chat effort (Work)", "Effective for next turn: `low`", "Source: chat override")
+	expect(s, work.ID, "helper model effort status", "Current chat effort (Work)", "Effective for next turn: `low`", "Source: Codex thread")
 	expect(s, work.ID, "helper effort turbo", "is not supported by model", `reasoning effort "turbo" is not supported by model "gpt-5-codex"`)
 	expect(s, work.ID, "helper effort help", "Reasoning effort commands:", "`effort reset`")
 	expect(s, work.ID, "helper effort reset", "Reasoning effort updated", "Effective for next turn: `medium`", "Source: model-advertised default")
@@ -271,7 +271,7 @@ func TestGlobalDefaults(t *testing.T) {
 	n, ok := askNotified(s, control.ID, fresh.ID, "fresh")
 	s.Check("a new chat takes the global defaults", ok && n.Model == "gpt-5-mini" && n.Effort == "medium",
 		"gpt-5-mini, medium", fmt.Sprintf("model=%q effort=%q", n.Model, n.Effort))
-	expect(s, fresh.ID, "helper model", "Selection: global default", "Effective effort: `medium` (global default)",
+	expect(s, fresh.ID, "helper model", "Selection: Codex thread", "Effective effort: `medium` (Codex thread)",
 		"Global default for new chats: Codex Official (`gpt-5-mini`)")
 	o, ok := askNotified(s, control.ID, old.ID, "old")
 	s.Check("an existing chat keeps its model (the account default)", ok && o.Model == "gpt-5-codex" && o.Effort == "medium", "gpt-5-codex, medium", fmt.Sprintf("model=%q effort=%q", o.Model, o.Effort))
@@ -399,11 +399,11 @@ func TestModelShownIsTheModelRun(t *testing.T) {
 
 	expect(s, work.ID, "helper model switch gpt-5-mini", "Model profile switched for this Work chat",
 		"Target model: Codex Official (`gpt-5-mini`)")
-	expect(s, work.ID, "model", "Effective: Codex Official (`gpt-5-mini`)", "Effective effort: `low`")
+	expect(s, work.ID, "model", "Effective: Codex Official (`gpt-5-mini`)", "Effective effort: `medium` (Codex thread)")
 	m, ok := ask(s, work.ID, "mini")
 	f = footer(work.ID, m)
-	s.Check("after a switch the turn and its footer follow the chat's model and effort", ok && m.Model == "gpt-5-mini" && m.Effort == "low" &&
-		strings.HasPrefix(f, "Helper: model - gpt-5-mini, effort - low,"), "gpt-5-mini, low", fmt.Sprintf("model=%q effort=%q footer %s", m.Model, m.Effort, clip(f, 200)))
+	s.Check("after a switch the turn and its footer follow the chat's model and effort", ok && m.Model == "gpt-5-mini" && m.Effort == "medium" &&
+		strings.HasPrefix(f, "Helper: model - gpt-5-mini, effort - medium,"), "gpt-5-mini, medium", fmt.Sprintf("model=%q effort=%q footer %s", m.Model, m.Effort, clip(f, 200)))
 
 	// The answer and its control notification use independent outbox rows.
 	// Wait for both Work completions before recording the control exchange;

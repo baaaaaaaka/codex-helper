@@ -72,7 +72,7 @@ func TestRealCodexSharedClientQueue(t *testing.T) {
 	started := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		_, err := srv.RunTurn(ctx, TurnStartParams{ThreadID: thread, ClientID: "production-queued", Input: []Input{{Text: "queued production input"}}, Queue: true, Model: "probe-model", Effort: "low", Queued: func(id string) { queued <- id }}, time.Second, TurnHooks{Started: func(id string) { started <- id }})
+		_, err := srv.RunTurn(ctx, TurnStartParams{ThreadID: thread, ClientID: "production-queued", Input: []Input{{Text: "queued production input"}}, Queue: true, Queued: func(id string) { queued <- id }}, time.Second, TurnHooks{Started: func(id string) { started <- id }})
 		done <- err
 	}()
 	select {

@@ -33,7 +33,7 @@
    | <!-- codex-helper-outbox:<marker> --><p><strong>🤖 ✅ Codex answer:</strong></p>
    | <p>E2EANSWER-<n> answer for E2E-ENTRYMIGRATETAKEOVER-after-thaw-2</p>
    | <hr/>
-   | <p><strong>🔧 Helper:</strong> model - gpt-5, effort - high, tier - standard</p>
+   | <p><strong>🔧 Helper:</strong> model - gpt-5-codex, effort - default, tier - standard</p>
    | <p><strong>🔧 Helper:</strong> ✅ Codex finished responding.</p>
 
 == chat <chat:2> ""
@@ -61,7 +61,7 @@
 
 == codex turns (per thread; threads by kind, directory and first prompt; turns in start order)
 -- thread <uuid:1> (work, cwd <root>/work)
-   turn model=gpt-5 effort=high: answered
+   turn model=gpt-5-codex: answered
    prompt| User message:
    prompt| Keep the original conversation E2E-ENTRYMIGRATETAKEOVER-taken-over-1
    prompt|
@@ -84,7 +84,7 @@
    prompt| ```
    prompt|
    prompt| The directory is fixed for this Teams conversation. Use a new relative path for each newly generated file and leave it in place after listing it. Keep your normal answer visible; the helper will upload listed files separately when file-write auth is available.
-   turn model=gpt-5 effort=high: answered
+   turn model=gpt-5-codex: answered
    prompt| User message:
    prompt| Keep the original conversation E2E-ENTRYMIGRATETAKEOVER-after-thaw-2
    prompt|

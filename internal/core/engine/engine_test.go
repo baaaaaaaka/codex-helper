@@ -81,6 +81,11 @@ func (a *fakeAgent) Run(ctx context.Context, req TurnRequest, h TurnHooks) (Turn
 			return o, nil
 		}
 	}
+	if req.settingsPending && h.SettingsApplied != nil {
+		if err := h.SettingsApplied(); err != nil {
+			return TurnOutcome{NotStarted: true, Status: StatusFailed, Error: err.Error()}, nil
+		}
+	}
 	h.Started(fmt.Sprintf("turn-%d", n))
 	if during != nil {
 		during(req, h)

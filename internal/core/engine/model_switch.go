@@ -59,7 +59,7 @@ func pendingSettings(tx *store.Tx, conv int64, control bool) (bool, error) {
 	return false, nil
 }
 
-func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, model, modelSrc, effort, effortSrc, text, continuationNote string) {
+func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, model, modelSrc, effort, effortSrc, text string, effortOnly bool) {
 	ga, hasGoals := e.ag.(GoalAgent)
 	info := e.turnInfo(c.cs.id)
 	goalActive := false
@@ -81,32 +81,45 @@ func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, mo
 		e.wakeRunner(c.cs.id)
 		return
 	}
-	shared := false
-	if guard, ok := e.ag.(interface{ ModelSwitchAllowed(int64) bool }); ok && !guard.ModelSwitchAllowed(c.cs.id) {
-		apply, ok := e.ag.(interface {
-			ApplyIdleSharedSettings(context.Context, int64, string, string, string) error
-		})
-		if !ok || goalActive {
-			e.reply(j, "Close the attached TUI before switching this chat's model settings.", nil)
-			e.wakeRunner(c.cs.id)
-			return
-		}
-		if err := e.idleSharedSettings(c.cs); err != nil {
+	newModel, newEffort := TurnSettings(c.models, model, effort)
+	modelUpdate := newModel
+	if effortOnly && c.th.PendingModel == "" {
+		// An effort command leaves the native model alone. Include a model
+		// only when folding in an earlier explicit switch that is still pending.
+		modelUpdate = ""
+	}
+	guard, canGuard := e.ag.(interface{ ModelSwitchAllowed(int64) bool })
+	shared := canGuard && !guard.ModelSwitchAllowed(c.cs.id)
+	agent, canApply := e.ag.(interface {
+		ApplyIdleModelSettings(context.Context, int64, string, string, string, string) error
+	})
+	applied := false
+	if shared && (c.th.ThreadID == "" || !canApply || goalActive) {
+		e.reply(j, "Close the attached TUI before switching this chat's model settings.", nil)
+		e.wakeRunner(c.cs.id)
+		return
+	}
+	if canApply && c.th.ThreadID != "" && !goalActive {
+		if err := e.idleSharedSettings(c.cs); err == nil {
+			call, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err := agent.ApplyIdleModelSettings(call, c.cs.id, c.th.ThreadID, c.th.Cwd, modelUpdate, newEffort)
+			cancel()
+			if err != nil {
+				label := "model settings"
+				if shared {
+					label = "shared model settings"
+				}
+				e.reply(j, "Could not confirm "+label+": "+userError(err.Error()), nil)
+				return
+			}
+			applied = true
+		} else if shared {
 			e.reply(j, "Model settings were not changed: "+userError(err.Error()), nil)
 			return
 		}
-		modelID, reasoning := TurnSettings(c.models, model, effort)
-		call, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := apply.ApplyIdleSharedSettings(call, c.cs.id, c.th.ThreadID, modelID, reasoning)
-		cancel()
-		if err != nil {
-			e.reply(j, "Could not confirm shared model settings: "+userError(err.Error()), nil)
-			return
-		}
-		shared = true
 	}
-	if !shared {
-		text += continuationNote
+	if !shared && effortOnly {
+		text += "\nApplies to turns that start after this change in this chat; an active task is interrupted and continued with the new settings."
 	}
 	var goalNotice string
 	if goalActive {
@@ -125,9 +138,8 @@ func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, mo
 			e.reply(j, "The model change was superseded by a newer goal control or cancellation.", nil)
 			return
 		}
-		modelID, reasoning := TurnSettings(c.models, model, effort)
 		call, cancel := context.WithTimeout(ctx, goalCallTimeout)
-		g, err := ga.ActivateGoal(call, c.cs.id, c.th.ThreadID, c.th.Cwd, "", modelID, reasoning)
+		g, err := ga.ActivateGoal(call, c.cs.id, c.th.ThreadID, c.th.Cwd, "", modelUpdate, newEffort)
 		cancel()
 		if ctx.Err() != nil {
 			return
@@ -138,6 +150,7 @@ func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, mo
 				goalNotice += " " + userError(err.Error())
 			}
 		} else {
+			applied = true
 			goalNotice = "Codex applied these settings for the goal's next turn."
 		}
 	}
@@ -154,18 +167,35 @@ func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, mo
 			}
 		}
 		stored := th
-		previousEffort := firstNonEmpty(th.PendingEffort, th.Effort)
-		if c.control && previousEffort == "" {
-			previousEffort = ctlEffortFallback
-		}
-		oldModel, oldEffort := TurnSettings(c.models, firstNonEmpty(th.PendingModel, th.Model), previousEffort)
-		newModel, newEffort := TurnSettings(c.models, model, effort)
+		oldModel, oldEffort := c.settings()
 		changed = oldModel != newModel || oldEffort != newEffort
 		if changed {
 			th.SettingsVersion++
 		}
+		handoff := false
+		if changed && !applied && !goalActive {
+			open, err := tx.OpenTurnsOf(c.cs.id)
+			if err != nil {
+				return "", err
+			}
+			for _, tr := range open {
+				if tr.Steering {
+					continue
+				}
+				if tr.State == store.TurnStarting || tr.State == store.TurnRunning || (tr.State == store.TurnQueued && tr.RetryDeadline != 0) {
+					if err := tx.BeginModelSwitch(tr); err != nil {
+						return "", err
+					}
+					handoff = true
+					break
+				}
+			}
+		}
 		th.Model, th.ModelSource, th.PendingModel = model, modelSrc, ""
 		th.Effort, th.EffortSource, th.PendingEffort = effort, effortSrc, ""
+		if !applied && (handoff || (th.ThreadID != "" && changed) || stored.PendingModel != "" || stored.PendingEffort != "") {
+			th.PendingModel, th.PendingEffort = modelUpdate, newEffort
+		}
 		if !exists || stored != th {
 			if err = tx.Bind(th); err != nil {
 				return "", err
@@ -184,22 +214,8 @@ func (e *Engine) applyModelEffort(ctx context.Context, j cmdJob, c modelChat, mo
 			}
 			return text + "\nSettings saved. " + goalNotice, nil
 		}
-		if changed {
-			open, x := tx.OpenTurnsOf(c.cs.id)
-			if x != nil {
-				return "", x
-			}
-			for _, tr := range open {
-				if tr.Steering {
-					continue
-				}
-				if tr.State == store.TurnStarting || tr.State == store.TurnRunning || (tr.State == store.TurnQueued && tr.RetryDeadline != 0) {
-					if x = tx.BeginModelSwitch(tr); x != nil {
-						return "", x
-					}
-					return text + "\nThe active task will stop and continue automatically with these settings.", nil
-				}
-			}
+		if handoff {
+			return text + "\nThe active task will stop and continue automatically with these settings.", nil
 		}
 		return text + "\nThese settings apply when this chat next starts work.", nil
 	})

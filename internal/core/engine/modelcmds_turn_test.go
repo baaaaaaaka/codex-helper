@@ -7,9 +7,8 @@ import (
 	"github.com/baaaaaaaka/codex-helper/internal/core/store"
 )
 
-// What `model status` shows is what a turn sends (TurnSettings): the
-// account default and its default effort for a chat without a model of its
-// own, a chosen model's default effort, a chosen effort as it is.
+// The status shows initialization settings and labels an unconfirmed
+// switch as pending.
 func TestTurnSettingsMatchModelStatus(t *testing.T) {
 	models := []Model{
 		{ID: "model-a", DisplayName: "Model A", Default: true, Effort: "medium", Efforts: []string{"low", "medium", "high"}},
@@ -35,7 +34,14 @@ func TestTurnSettingsMatchModelStatus(t *testing.T) {
 				t.Fatalf("TurnSettings = %s/%s, want %s/%s", m, e, c.wantModel, c.wantEffort)
 			}
 			status := chat.modelStatusText()
-			if !strings.Contains(status, "Effective: Codex Official (`"+m+"`)") || !strings.Contains(status, "Effective effort: `"+e+"`") {
+			modelLabel, effortLabel := "Effective", "Effective effort"
+			if c.th.PendingModel != "" {
+				modelLabel, effortLabel = "Pending model", "Pending effort"
+				if strings.Contains(status, "Effective:") || !strings.Contains(status, "Switch: pending;") {
+					t.Fatalf("model status presents an unconfirmed change as active:\n%s", status)
+				}
+			}
+			if !strings.Contains(status, modelLabel+": Codex Official (`"+m+"`)") || !strings.Contains(status, effortLabel+": `"+e+"`") {
 				t.Fatalf("model status does not show %s/%s:\n%s", m, e, status)
 			}
 		})

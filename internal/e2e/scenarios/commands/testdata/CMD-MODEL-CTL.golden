@@ -116,8 +116,9 @@
    | <!-- codex-helper-outbox:<marker> --><p><strong>🔧 Helper:</strong></p>
    | <p>Model profile switched for this Control chat<br>
    | Target model: Codex Official (<code>gpt-5-codex</code>)<br>
-   | Target effort: <code>medium</code><br>
+   | Target effort: <code>low</code><br>
    | Selection: global default<br>
+   | Previous settings: gpt-5-mini / low.<br>
    | These settings apply when this chat next starts work.</p>
 
 == codex turns (per thread; threads by kind, directory and first prompt; turns in start order)

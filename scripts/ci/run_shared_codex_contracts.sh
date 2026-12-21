@@ -33,7 +33,7 @@ require_listed_test "$contract_scratch/probe" TestRealCodexNewChatTUI
 require_listed_test "$contract_scratch/probe" TestRealCodexAAASharedTUI
 require_listed_test "$contract_scratch/probe" TestRealCodexGatewayRecoveryTUI
 require_listed_test "$contract_scratch/agent" TestRealCodexSharedTUIThreadBinding
-for critical_test in TestRealCodexGoalDisabledStop TestRealCodexGoalReadDoesNotLoadExecution TestRealCodexGoalSwitchAndPause; do
+for critical_test in TestRealCodexGoalDisabledStop TestRealCodexGoalReadDoesNotLoadExecution TestRealCodexGoalSwitchAndPause TestRealCodexSharedModelInheritance; do
   require_listed_test "$contract_scratch/agent" "$critical_test"
 done
 for critical_test in TestRealCodexSharedModelSwitch TestRealCodexSharedSwitchInputBoundary TestRealCodexSharedObserveSteer TestRealCodexGoalReadWithoutResume; do
@@ -55,7 +55,7 @@ for critical_test in TestRealCodexSharedModelSwitch TestRealCodexSharedSwitchInp
   exit 1
  fi
 done
-for critical_test in TestRealCodexGoalDisabledStop TestRealCodexGoalReadDoesNotLoadExecution TestRealCodexGoalSwitchAndPause; do
+for critical_test in TestRealCodexGoalDisabledStop TestRealCodexGoalReadDoesNotLoadExecution TestRealCodexGoalSwitchAndPause TestRealCodexSharedModelInheritance; do
  if ! grep -Eq "^--- PASS: ${critical_test}( |$)" "$contract_scratch/agent.log"; then
   echo "Goal adapter contract did not pass or was skipped: $critical_test" >&2
   exit 1

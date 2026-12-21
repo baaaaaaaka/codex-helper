@@ -151,7 +151,8 @@ func (a *Agent) Run(ctx context.Context, req engine.TurnRequest, hooks engine.Tu
 	}
 	defer lease.Release()
 	srv := lease.Server()
-	if req.Model == "" || req.Effort == "" {
+	newThread := req.ThreadID == ""
+	if newThread && (req.Model == "" || req.Effort == "") {
 		// The model and effort the chat shows (engine.TurnSettings).
 		ms, err := srv.Models(ctx)
 		if err != nil {
@@ -159,10 +160,13 @@ func (a *Agent) Run(ctx context.Context, req engine.TurnRequest, hooks engine.Tu
 		}
 		req.Model, req.Effort = engine.TurnSettings(engineModels(ms), req.Model, req.Effort)
 	}
-	newThread := req.ThreadID == ""
 	threadID := req.ThreadID
-	if threadID == "" {
-		th, err := srv.ThreadStart(ctx, codex.ThreadStartParams{Cwd: req.Cwd, Model: req.Model})
+	if newThread {
+		params := codex.ThreadStartParams{Cwd: req.Cwd, Model: req.Model}
+		if req.Effort != "" {
+			params.Config = map[string]any{"model_reasoning_effort": req.Effort}
+		}
+		th, err := srv.ThreadStart(ctx, params)
 		if err != nil {
 			return a.notStarted(ctx, err)
 		}
@@ -200,6 +204,18 @@ func (a *Agent) Run(ctx context.Context, req engine.TurnRequest, hooks engine.Tu
 	if hooks.Cancelled != nil && hooks.Cancelled() {
 		return engine.TurnOutcome{NotStarted: true, Status: engine.StatusInterrupted, Error: "cancelled before Codex started the turn"}, nil
 	}
+	if req.Model != "" || req.Effort != "" {
+		if !newThread {
+			if err := srv.ApplyThreadSettings(ctx, threadID, req.Model, req.Effort); err != nil {
+				return a.notStarted(ctx, fmt.Errorf("could not confirm model settings: %w", err))
+			}
+		}
+		if hooks.SettingsApplied != nil {
+			if err := hooks.SettingsApplied(); err != nil {
+				return engine.TurnOutcome{NotStarted: true, Status: engine.StatusFailed, Error: "recording the model settings failed: " + err.Error()}, nil
+			}
+		}
+	}
 	var reloadMissingThread func(context.Context) error
 	if !newThread {
 		reloadMissingThread = func(ctx context.Context) error {
@@ -216,7 +232,7 @@ func (a *Agent) Run(ctx context.Context, req engine.TurnRequest, hooks engine.Tu
 		}
 	}
 	res, err := srv.RunTurn(ctx, codex.TurnStartParams{
-		ThreadID: threadID, Input: in, ClientID: req.TurnKey, Cwd: req.Cwd, Model: req.Model, Effort: req.Effort,
+		ThreadID: threadID, Input: in, ClientID: req.TurnKey, Cwd: req.Cwd,
 		Queue: req.Queue, QueueCancelled: rt.queueCancelled,
 		Queued: func(id string) {
 			a.mu.Lock()
@@ -590,16 +606,9 @@ func (a *Agent) ActivateGoal(ctx context.Context, convID int64, threadID, cwd, o
 	if cur == nil && objective == "" {
 		return engine.GoalState{}, nil
 	}
-	if model == "" || effort == "" {
-		models, err := srv.Models(ctx)
-		if err != nil {
-			return engine.GoalState{}, fmt.Errorf("could not resolve goal model settings: %w", err)
-		}
-		model, effort = engine.TurnSettings(engineModels(models), model, effort)
-	}
 	info := srv.Info(threadID)
 	shared := !a.ModelSwitchAllowed(convID)
-	if shared {
+	if shared && (model != "" || effort != "") {
 		thread, err := srv.ThreadRead(ctx, threadID, false)
 		if err != nil {
 			return engine.GoalState{}, fmt.Errorf("could not read the shared thread: %w", err)
@@ -911,9 +920,47 @@ func (a *Agent) ModelSwitchAllowed(convID int64) bool {
 	return a.attached[convID] == 0
 }
 
-// ApplyIdleSharedSettings only uses the already running app-server.
-func (a *Agent) ApplyIdleSharedSettings(ctx context.Context, convID int64, threadID, model, effort string) error {
-	return a.applyIdleSharedSettings(ctx, convID, a.pool.Peek(key(convID)), threadID, model, effort)
+// NativeModelSettings reads the existing thread without resuming it.
+func (a *Agent) NativeModelSettings(ctx context.Context, convID int64, threadID, cwd string) (string, string, error) {
+	lease, err := a.pool.Acquire(ctx, key(convID), a.serverConfig(cwd))
+	if err != nil {
+		return "", "", err
+	}
+	defer lease.Release()
+	srv := lease.Server()
+	thread, err := srv.ThreadRead(ctx, threadID, false)
+	if err != nil {
+		return "", "", err
+	}
+	if thread.Model != "" {
+		return thread.Model, thread.Effort, nil
+	}
+	info := srv.Info(threadID)
+	return info.Model, info.Effort, nil
+}
+
+// ApplyIdleModelSettings applies an explicit command. A shared TUI thread
+// stays on its existing app-server and is checked without resuming it.
+func (a *Agent) ApplyIdleModelSettings(ctx context.Context, convID int64, threadID, cwd, model, effort string) error {
+	if !a.ModelSwitchAllowed(convID) {
+		return a.applyIdleSharedSettings(ctx, convID, a.pool.Peek(key(convID)), threadID, model, effort)
+	}
+	lease, err := a.pool.Acquire(ctx, key(convID), a.serverConfig(cwd))
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	srv := lease.Server()
+	if !a.ModelSwitchAllowed(convID) {
+		return a.applyIdleSharedSettings(ctx, convID, srv, threadID, model, effort)
+	}
+	if err := lease.Load(ctx, threadID); err != nil {
+		return err
+	}
+	if srv.Info(threadID).Turn != "" {
+		return fmt.Errorf("wait until the Codex thread is idle")
+	}
+	return srv.ApplyThreadSettings(ctx, threadID, model, effort)
 }
 
 func (a *Agent) applyIdleSharedSettings(ctx context.Context, convID int64, srv *codex.Server, threadID, model, effort string) error {
@@ -942,10 +989,13 @@ func (a *Agent) applyIdleSharedSettings(ctx context.Context, convID int64, srv *
 	if thread.Status.Type != "idle" {
 		return fmt.Errorf("wait until Codex confirms this shared chat is idle")
 	}
-	if thread.Model == "" || model == "" || effort == "" && thread.Effort != "" {
+	if thread.Model == "" {
 		return fmt.Errorf("Codex did not provide the settings needed for a shared update")
 	}
-	if thread.Model == model && thread.Effort == effort {
+	matches := func(th codex.Thread) bool {
+		return (model == "" || th.Model == model) && (effort == "" || th.Effort == effort)
+	}
+	if matches(thread) {
 		return nil
 	}
 	// A native turn can start after the idle check. This RPC sets thread
@@ -957,7 +1007,7 @@ func (a *Agent) applyIdleSharedSettings(ctx context.Context, convID int64, srv *
 	if err != nil {
 		return fmt.Errorf("could not confirm effective settings: %w", err)
 	}
-	if thread.Model != model || thread.Effort != effort {
+	if !matches(thread) {
 		return fmt.Errorf("Codex reported %q / %q after the update", thread.Model, thread.Effort)
 	}
 	return nil

@@ -356,6 +356,7 @@
    | Target model: Codex Official (<code>gpt-5-mini</code>)<br>
    | Target effort: <code>low</code><br>
    | Selection: chat override<br>
+   | Previous settings: gpt-5-codex / medium.<br>
    | Settings saved. Codex applied these settings for the goal&#39;s next turn.</p>
 -- <msg:49> owner (html)
    | <p><strong>🧑‍💻 User:</strong></p>

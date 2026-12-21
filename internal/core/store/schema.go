@@ -4,7 +4,7 @@ package store
 const ApplicationID = 0x63787031
 
 // SchemaVersion is the PRAGMA user_version this code writes and understands.
-const SchemaVersion = 15
+const SchemaVersion = 16
 
 // migrations[i] upgrades user_version i to i+1. Each step runs in one
 // transaction together with the user_version bump. There is no pointer file.
@@ -86,6 +86,13 @@ var migrations = [][]string{
 		   WHERE state IN ('queued','sending','unknown') AND kind='mirror' AND progress_group GLOB 'recovery:*'`},
 	{`CREATE TABLE applied_session_exclusion_roots (path TEXT PRIMARY KEY) WITHOUT ROWID`,
 		`CREATE TABLE excluded_transcript_sources (source_id INTEGER PRIMARY KEY REFERENCES transcript_sources(id) ON DELETE CASCADE, cwd TEXT, resume_offset INTEGER NOT NULL DEFAULT 0)`},
+	// Earlier helpers stored unfinished switch targets as chat preferences.
+	// Import only the targets of outstanding handoffs as one-time writes.
+	{`UPDATE threads SET pending_model=COALESCE(pending_model, NULLIF(model,'default')),
+	    pending_effort=COALESCE(pending_effort, effort)
+	  WHERE conv_id IN (SELECT conv_id FROM model_switches)
+	    AND EXISTS (SELECT 1 FROM model_switches m WHERE m.conv_id=threads.conv_id
+	                 AND (m.thread_id=threads.thread_id OR m.thread_id=''))`},
 }
 
 // schemaV1 is the complete initial schema (STORE-DESIGN.md §3). No triggers

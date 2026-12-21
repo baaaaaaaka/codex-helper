@@ -84,7 +84,7 @@ type sharedSwitchTestAgent struct {
 
 func (*sharedSwitchTestAgent) ModelSwitchAllowed(int64) bool { return false }
 
-func (a *sharedSwitchTestAgent) ApplyIdleSharedSettings(ctx context.Context, _ int64, threadID, model, effort string) error {
+func (a *sharedSwitchTestAgent) ApplyIdleModelSettings(ctx context.Context, _ int64, threadID, _, model, effort string) error {
 	a.updates <- TurnRequest{ThreadID: threadID, Model: model, Effort: effort}
 	select {
 	case err := <-a.confirm:
@@ -134,18 +134,17 @@ func TestIdleSharedModelSwitchHoldsLaterInputForConfirmation(t *testing.T) {
 			if len(a.runLog()) != 1 {
 				t.Fatal("later input started before shared settings were confirmed")
 			}
-			notice, wantModel, wantEffort := "Codex confirmed the shared settings.", "model-b", "high"
+			notice := "Codex confirmed the shared settings."
 			if confirm {
 				a.confirm <- nil
 			} else {
 				a.confirm <- errors.New("settings update unconfirmed")
 				notice = "Could not confirm shared model settings"
-				wantModel, wantEffort = a.runLog()[0].Model, a.runLog()[0].Effort
 			}
 			r.wait("shared switch outcome", func() bool { return len(r.own(work, notice)) == 1 })
 			r.wait("later input answered", func() bool { return len(r.own(work, "ANSWER to later task")) == 1 })
 			runs := a.runLog()
-			if len(runs) != 2 || runs[1].Model != wantModel || runs[1].Effort != wantEffort || a.interrupts.Load() != 0 {
+			if len(runs) != 2 || runs[1].Model != "" || runs[1].Effort != "" || a.interrupts.Load() != 0 {
 				t.Fatalf("unexpected execution after shared switch: %+v", runs)
 			}
 		})
@@ -637,6 +636,7 @@ func TestSwitchRestartBeforeContinuationUsesSavedTarget(t *testing.T) {
 			return x
 		}
 		th.ThreadID, th.Model, th.Effort, th.SettingsVersion = "saved-thread", "model-c", "high", 3
+		th.PendingModel, th.PendingEffort = th.Model, th.Effort
 		if x = tx.Bind(th); x != nil {
 			return x
 		}
@@ -940,18 +940,21 @@ func TestSwitchDuringCapacityRetryTransfersUnsubmittedInput(t *testing.T) {
 	a := &switchTestAgent{fakeAgent: newAgent()}
 	a.block["original task"] = make(chan struct{})
 	a.outcome = func(req TurnRequest) (TurnOutcome, error) {
-		if req.Model == "model-b" {
+		if req.Model == "model-b" || (req.Model == "" && req.Text == continueText) {
 			return TurnOutcome{Status: StatusFailed, Capacity: true, CodexTurnID: "turn-2"}, nil
 		}
 		return TurnOutcome{Status: StatusCompleted, Final: "transfer completed"}, nil
 	}
 	a.refuse = func(req TurnRequest) (TurnOutcome, bool) {
-		if req.Model == "model-b" && strings.Contains(req.Text, "fresh correction") {
+		if req.Model == "" && strings.Contains(req.Text, "fresh correction") {
 			return TurnOutcome{Status: StatusFailed, Capacity: true, NotStarted: true}, true
 		}
 		return TurnOutcome{}, false
 	}
-	r := newRig(t, func(c *Config) { c.Agent = a })
+	r := newRig(t, func(c *Config) {
+		c.Agent = a
+		c.Timing.CapacityBackoff = 3 * time.Second
+	})
 	r.ag = a.fakeAgent
 	work := r.newWork(t.TempDir())
 	r.ch.PostUser(work, "original task")
@@ -976,7 +979,7 @@ func TestSwitchDuringCapacityRetryTransfersUnsubmittedInput(t *testing.T) {
 	r.ch.PostUser(work, "model use model-c high")
 	r.wait("new model completes transferred input", func() bool { return len(r.own(work, "transfer completed")) > 0 })
 	runs := a.runLog()
-	if len(runs) != 4 || runs[3].Model != "model-c" || !strings.Contains(runs[3].Text, "fresh correction") || strings.Contains(runs[3].Text, "original task") {
+	if len(runs) != 4 || runs[2].Model != "" || runs[2].Effort != "" || runs[3].Model != "model-c" || !strings.Contains(runs[3].Text, "fresh correction") || strings.Contains(runs[3].Text, "original task") {
 		t.Fatalf("lost or replayed input after switch: %+v", runs)
 	}
 }

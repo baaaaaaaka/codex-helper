@@ -16,6 +16,9 @@ func TestRealCodexSharedModelSwitch(t *testing.T) {
 			srv, responses, thread := realShared(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
+			if err := srv.ApplyThreadSettings(ctx, thread, "gpt-5-codex", "low"); err != nil {
+				t.Fatal(err)
+			}
 			started := make(chan string, 1)
 			type result struct {
 				out TurnResult
@@ -23,7 +26,7 @@ func TestRealCodexSharedModelSwitch(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				out, err := srv.RunTurn(ctx, TurnStartParams{ThreadID: thread, ClientID: "switch-original", Input: []Input{{Text: "original probe:hold:switch"}}, Model: "gpt-5-codex", Effort: "low", Queue: queue}, time.Second, TurnHooks{Started: func(id string) { started <- id }})
+				out, err := srv.RunTurn(ctx, TurnStartParams{ThreadID: thread, ClientID: "switch-original", Input: []Input{{Text: "original probe:hold:switch"}}, Queue: queue}, time.Second, TurnHooks{Started: func(id string) { started <- id }})
 				done <- result{out, err}
 			}()
 			var turn string
@@ -54,13 +57,19 @@ func TestRealCodexSharedModelSwitch(t *testing.T) {
 					t.Fatalf("retained %s: found=%v turn=%s err=%v", client, found, recorded.ID, err)
 				}
 			}
-			out, err := srv.RunTurn(ctx, TurnStartParams{ThreadID: thread, ClientID: "switch-continuation", Input: []Input{{Text: "Continue the unfinished task."}}, Model: "gpt-5.1-codex", Effort: "high", Queue: queue}, time.Second, TurnHooks{})
+			if err := srv.ApplyThreadSettings(ctx, thread, "gpt-5.1-codex", "high"); err != nil {
+				t.Fatal(err)
+			}
+			out, err := srv.RunTurn(ctx, TurnStartParams{ThreadID: thread, ClientID: "switch-continuation", Input: []Input{{Text: "Continue the unfinished task."}}, Queue: queue}, time.Second, TurnHooks{})
 			if err != nil || out.Status != StatusCompleted || out.TurnID == turn {
 				t.Fatalf("continuation: %+v, %v", out, err)
 			}
 			reqs := responses.Requests()
 			if len(reqs) != 2 {
 				t.Fatalf("model requests: %+v", reqs)
+			}
+			if reqs[0].Model != "gpt-5-codex" || reqs[0].Effort != "low" {
+				t.Fatalf("original request used unexpected settings: %+v", reqs[0])
 			}
 			if reqs[1].Model != "gpt-5.1-codex" || reqs[1].Effort != "high" {
 				t.Fatalf("new request lost settings or history: %+v", reqs[1])

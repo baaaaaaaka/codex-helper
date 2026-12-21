@@ -407,10 +407,7 @@ func (s *Server) submitTurn(ctx context.Context, p TurnStartParams, dispatched <
 		if !p.Queue {
 			return s.TurnStart(ctx, p)
 		}
-		// The queue uses the current session settings, as does native TUI Tab.
-		if err := s.UpdateThreadSettings(ctx, p.ThreadID, p.Model, p.Effort); err != nil {
-			return "", &ErrNotStarted{Err: err}
-		}
+		// Queued input inherits the thread settings at dispatch.
 		return s.QueueAdd(ctx, p)
 	}
 	id, err := admit()

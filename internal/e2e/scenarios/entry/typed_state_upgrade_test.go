@@ -18,7 +18,7 @@ import (
 // Unlike rc.59 conversion, this exercises the actual CLI's in-place upgrade
 // of a frozen core v5 database, then runs without any legacy authority.
 func TestEntryTypedSQLiteUpgradePreservesAttemptedNotice(t *testing.T) {
-	const expectedSchemaVersion = 15 // External upgrade contract, independent of the implementation package.
+	const expectedSchemaVersion = 16 // External upgrade contract, independent of the implementation package.
 	harness.Parallel(t)
 	path := filepath.Join(t.TempDir(), "core.sqlite")
 	s := harness.NewScenario(t, "ENTRY-TYPED-SQLITE-UPGRADE", harness.Options{

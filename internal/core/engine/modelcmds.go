@@ -37,16 +37,16 @@ const textModelRemoved = "Third-party model setup was removed from this helper; 
 
 // modelChat is what a model or effort command knows about its chat.
 type modelChat struct {
-	cs                          *convState
-	kind                        string // "Work" or "Control"
-	control                     bool
-	label                       string
-	running                     bool
-	switching                   bool
-	currentModel, currentEffort string
-	th                          store.Thread
-	defs                        globalDefaults
-	models                      []Model
+	cs             *convState
+	kind           string // "Work" or "Control"
+	control        bool
+	label          string
+	running        bool
+	switching      bool
+	nativeSettings bool
+	th             store.Thread
+	defs           globalDefaults
+	models         []Model
 }
 
 // loadModelChat reads the chat's thread, the global defaults and the Codex
@@ -64,9 +64,7 @@ func (e *Engine) loadModelChat(ctx context.Context, cs *convState) (modelChat, s
 		return c, "Codex did not list its models (" + userError(err.Error()) + "). Try again later."
 	}
 	c.models = models
-	info := e.turnInfo(cs.id)
-	c.currentModel, c.currentEffort = info.Model, info.Effort
-	err = e.update(func(tx *store.Tx) error {
+	err = e.st.Read(func(tx *store.Tx) error {
 		th, ok, err := tx.Thread(cs.id)
 		if err != nil {
 			return err
@@ -88,6 +86,16 @@ func (e *Engine) loadModelChat(ctx context.Context, cs *convState) (modelChat, s
 	if err != nil {
 		return c, "Could not read this chat's model settings: " + userError(err.Error())
 	}
+	if native, ok := e.ag.(interface {
+		NativeModelSettings(context.Context, int64, string, string) (string, string, error)
+	}); ok && c.th.ThreadID != "" && c.th.PendingModel == "" && c.th.PendingEffort == "" {
+		c.nativeSettings = true
+		c.th.ModelSource, c.th.EffortSource = "codex_thread", "codex_thread"
+		c.th.Model, c.th.Effort, err = native.NativeModelSettings(ctx, cs.id, c.th.ThreadID, c.th.Cwd)
+		if err != nil {
+			c.th.Model, c.th.Effort = "", ""
+		}
+	}
 	return c, ""
 }
 
@@ -102,6 +110,17 @@ func selector(model string) string {
 
 func (c modelChat) modelID() string { return selector(firstNonEmpty(c.th.PendingModel, c.th.Model)) }
 
+func (c modelChat) settings() (model, effort string) {
+	if c.nativeSettings {
+		return c.th.Model, c.th.Effort
+	}
+	effort = firstNonEmpty(c.th.PendingEffort, c.th.Effort)
+	if c.control {
+		effort = firstNonEmpty(effort, ctlEffortFallback)
+	}
+	return TurnSettings(c.models, c.modelID(), effort)
+}
+
 // resolve finds a selector's model: the account default for "".
 func resolveModel(models []Model, sel string) (Model, bool) {
 	if sel == "" {
@@ -110,10 +129,22 @@ func resolveModel(models []Model, sel string) (Model, bool) {
 	return findModel(models, sel)
 }
 
-func (c modelChat) model() (Model, bool) { return resolveModel(c.models, c.modelID()) }
+func (c modelChat) model() (Model, bool) {
+	if c.nativeSettings && c.th.Model == "" {
+		return Model{}, false
+	}
+	return resolveModel(c.models, c.modelID())
+}
 
-// TurnSettings is the model and effort a turn sends to Codex: the chat's
-// selector resolved as `model status` shows it ("" is the account default
+func (c modelChat) modelLabel() string {
+	if c.nativeSettings && c.th.Model == "" {
+		return "unknown (Codex thread settings unavailable)"
+	}
+	return officialLabel(c.models, c.modelID())
+}
+
+// TurnSettings resolves a requested initialization or settings change.
+// It resolves the selector as `model status` shows it ("" is the account default
 // of model/list), and its effort, else that model's default. v0.1.20 sent
 // both with every turn; a turn that left them out ran with whatever
 // Codex's own config or the thread chose, which the chat did not show.
@@ -148,6 +179,8 @@ func selectorLabel(sel string) string {
 
 func modelSourceLabel(src string) string {
 	switch strings.ToLower(strings.TrimSpace(src)) {
+	case "codex_thread":
+		return "Codex thread"
 	case modelSrcGlobalDefault, "default":
 		return "global default"
 	case modelSrcChatOverride, "user":
@@ -160,6 +193,8 @@ func modelSourceLabel(src string) string {
 
 func effortSourceLabel(src string) string {
 	switch strings.ToLower(strings.TrimSpace(src)) {
+	case "codex_thread":
+		return "Codex thread"
 	case effortSrcExplicit, "user":
 		return "chat override"
 	case effortSrcGlobalDefault:
@@ -190,6 +225,12 @@ func (c modelChat) effort() (string, string) {
 	if v := firstNonEmpty(c.th.PendingEffort, c.th.Effort); v != "" {
 		return v, effortSource(c.th.EffortSource)
 	}
+	if c.nativeSettings {
+		if c.th.Model == "" {
+			return "unknown", "Codex thread"
+		}
+		return "default", "Codex thread"
+	}
 	if c.control {
 		return ctlEffortFallback, effortSrcHelperDefault // v0.1.20 DefaultControlFallbackReasoningEffort
 	}
@@ -199,16 +240,28 @@ func (c modelChat) effort() (string, string) {
 	return "runtime fallback", ""
 }
 
+func (c modelChat) settingsPending() bool {
+	return c.th.PendingModel != "" || c.th.PendingEffort != ""
+}
+
 // summary is v0.1.20's currentChatModelSummaryLines.
 func (c modelChat) summary() []string {
 	eff, src := c.effort()
+	modelLabel, effortLabel := "Effective", "Effective effort"
+	if c.settingsPending() {
+		modelLabel, effortLabel = "Pending model", "Pending effort"
+	}
+	selection := selectorLabel(c.modelID())
+	if c.nativeSettings && c.th.Model == "" {
+		selection = "unknown"
+	}
 	return []string{
 		"Current chat model (" + c.kind + ")",
 		"Session: `" + c.label + "`",
-		"Effective: " + officialLabel(c.models, c.modelID()),
-		"Selector: `" + selectorLabel(c.modelID()) + "`",
+		modelLabel + ": " + c.modelLabel(),
+		"Selector: `" + selection + "`",
 		"Selection: " + modelSourceLabel(c.th.ModelSource),
-		"Effective effort: `" + eff + "` (" + effortSourceLabel(src) + ")",
+		effortLabel + ": `" + eff + "` (" + effortSourceLabel(src) + ")",
 		"Applies to: this chat; active work is interrupted and continued",
 		"Global default for new chats: " + officialLabel(c.models, selector(c.defs.Model)) + " (existing chats are unchanged)",
 	}
@@ -219,12 +272,9 @@ func (c modelChat) summary() []string {
 func (c modelChat) modelStatusText() string {
 	lines := []string{"Chat: " + c.kind}
 	lines = append(lines, c.summary()[1:]...)
-	lines = append(lines, "Model profile: "+officialLabel(c.models, c.modelID()))
-	if c.switching {
+	lines = append(lines, "Model profile: "+c.modelLabel())
+	if c.switching || c.settingsPending() {
 		lines = append(lines, "Switch: pending; the saved target is not yet confirmed active.")
-	}
-	if c.running {
-		lines = append(lines, "Current execution model: "+firstNonEmpty(c.currentModel, "not yet reported")+"; effort: "+firstNonEmpty(c.currentEffort, "not yet reported"))
 	}
 	if c.running {
 		lines = append(lines, "Switchable: yes. An active task is interrupted and continued on the same Codex thread.")
@@ -403,9 +453,9 @@ func (c modelChat) targetModel(ref string) (string, Model, string) {
 func (c modelChat) effortForSwitch(target Model) (string, string, string) {
 	cur := firstNonEmpty(c.th.PendingEffort, c.th.Effort)
 	src := effortSource(c.th.EffortSource)
-	explicit := src == effortSrcExplicit && cur != ""
+	keepCurrent := cur != "" && (src == effortSrcExplicit || c.nativeSettings)
 	_, supported := findEffort(target, cur)
-	if explicit && supported {
+	if keepCurrent && supported {
 		return cur, src, ""
 	}
 	if target.Effort == "" {
@@ -415,8 +465,8 @@ func (c modelChat) effortForSwitch(target Model) (string, string, string) {
 		return "", effortSrcModelDefault, "Reasoning effort will use the target model default."
 	}
 	notice := ""
-	if explicit && !strings.EqualFold(cur, target.Effort) {
-		notice = "Your explicit reasoning effort `" + cur + "` is not supported by the target model; it was reset to `" + target.Effort + "`."
+	if keepCurrent && !strings.EqualFold(cur, target.Effort) {
+		notice = "Your current reasoning effort `" + cur + "` is not supported by the target model; it was reset to `" + target.Effort + "`."
 	}
 	return target.Effort, effortSrcModelDefault, notice
 }
@@ -445,15 +495,17 @@ func (e *Engine) modelSwitch(ctx context.Context, j cmdJob, c modelChat, ref, so
 		eff, effSrc = explicitEffort, effortSrcExplicit
 	}
 	text := "Model profile switched for this " + c.kind + " chat\nTarget model: " + officialLabel(c.models, sel) + "\nTarget effort: `" + eff + "`\nSelection: " + modelSourceLabel(source)
-	oldModel, oldEffort := TurnSettings(c.models, c.modelID(), c.th.Effort)
+	oldModel, oldEffort := c.settings()
 	newModel, newEffort := TurnSettings(c.models, sel, eff)
-	if oldModel == newModel && oldEffort == newEffort && c.th.ModelSource == source {
+	if oldModel == newModel && oldEffort == newEffort && (c.nativeSettings || c.th.ModelSource == source) {
 		text = "Model profile already selected for this " + c.kind + " chat: " + officialLabel(c.models, sel) + "\nSelection: " + modelSourceLabel(source)
+	} else if c.nativeSettings && oldModel != "" {
+		text += "\nPrevious settings: " + oldModel + " / " + firstNonEmpty(oldEffort, "default effort") + "."
 	}
 	if notice != "" && explicitEffort == "" {
 		text += "\n\n" + notice
 	}
-	e.applyModelEffort(ctx, j, c, sel, source, eff, effSrc, text, "")
+	e.applyModelEffort(ctx, j, c, sel, source, eff, effSrc, text, false)
 }
 
 // modelAndEffort first resolves the complete name, preserving display names
@@ -563,9 +615,13 @@ func effortNames(m Model) string {
 // effortStatusText is v0.1.20's formatReasoningEffortStatus.
 func (c modelChat) effortStatusText(m Model, known bool) string {
 	eff, src := c.effort()
+	label := "Effective for next turn"
+	if c.settingsPending() {
+		label = "Pending native confirmation"
+	}
 	lines := []string{
 		"Current chat effort (" + c.kind + ")",
-		"Effective for next turn: `" + eff + "`",
+		label + ": `" + eff + "`",
 		"Source: " + effortSourceLabel(src),
 		"Applies to: turns that start after a change in this chat; an active task is interrupted and continued with the new settings.",
 	}
@@ -617,8 +673,7 @@ func (e *Engine) effortSet(ctx context.Context, j cmdJob, c modelChat, m Model, 
 	prev := firstNonEmpty(c.th.PendingEffort, c.th.Effort, "unset")
 	text := fmt.Sprintf("Reasoning effort updated for this %s chat\nPrevious: `%s`\nEffective for next turn: `%s`\nModel: `%s`\nSource: %s",
 		c.kind, prev, eff, m.ID, effortSourceLabel(source))
-	const continuationNote = "\nApplies to turns that start after this change in this chat; an active task is interrupted and continued with the new settings."
-	e.applyModelEffort(ctx, j, c, c.modelID(), c.th.ModelSource, eff, source, text, continuationNote)
+	e.applyModelEffort(ctx, j, c, c.modelID(), c.th.ModelSource, eff, source, text, true)
 }
 
 // globalDefaultEffort is v0.1.20's ResolveDefaultReasoningEffort for a

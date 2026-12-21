@@ -255,9 +255,9 @@ func (e *Engine) tryStart(ctx context.Context, id int64, sem chan struct{}) bool
 				got = false
 				return nil
 			}
-			req = TurnRequest{ConvID: id, ThreadID: th.ThreadID, Cwd: th.Cwd, Model: selector(th.Model), Effort: th.Effort, TurnKey: tr.TurnKey}
+			req = TurnRequest{ConvID: id, ThreadID: th.ThreadID, Cwd: th.Cwd, TurnKey: tr.TurnKey}
+			setRequestSettings(&req, th, control)
 			if control {
-				req.Effort = firstNonEmpty(req.Effort, ctlEffortFallback)
 				if req.Cwd == "" {
 					req.Cwd, _ = os.UserHomeDir()
 				}
@@ -303,16 +303,8 @@ func (e *Engine) tryStart(ctx context.Context, id int64, sem chan struct{}) bool
 			got, voiceFailed = false, true
 			return tx.FinishTurn(tr.ID, store.TurnFailed, "voice transcription failed", msgs)
 		}
-		// selector: v0.1.20's "default" model profile is the account
-		// default (modelcmds.go, batch B).
-		req = TurnRequest{ConvID: id, ThreadID: th.ThreadID, Cwd: th.Cwd, Model: selector(th.Model), Effort: th.Effort,
+		req = TurnRequest{ConvID: id, ThreadID: th.ThreadID, Cwd: th.Cwd,
 			TurnKey: tr.TurnKey, Text: in.Body, Queue: tr.Queue}
-		if th.PendingModel != "" {
-			req.Model = selector(th.PendingModel)
-		}
-		if th.PendingEffort != "" {
-			req.Effort = th.PendingEffort
-		}
 		req.Text, req.Images = codexInput(in.Body, files, e.conversationOutboundDir(id), teamsRequestSafety) // envelope.go (F-TRN-14)
 		questionReply := false
 		if yes, x := tx.IsQuestionReply(in.ID); x != nil {
@@ -334,6 +326,8 @@ func (e *Engine) tryStart(ctx context.Context, id int64, sem chan struct{}) bool
 			if req, ctl, err = e.controlRequest(tx, req, in, files, th); err != nil {
 				return err
 			}
+		} else {
+			setRequestSettings(&req, th, control)
 		}
 		// Admission can happen between trySteer and this transaction. Do
 		// not claim that new ordinary input as an execution when it belongs
@@ -472,6 +466,22 @@ func voiceFailure(body string, files []store.InboundFile) string {
 		return ""
 	}
 	return "The voice message was not sent to Codex.\n\n" + strings.Join(reasons, "\n\n")
+}
+
+// A bound thread owns its settings. Model/Effort on a bound request
+// represent only a settings command that still needs native confirmation.
+func setRequestSettings(req *TurnRequest, th store.Thread, control bool) {
+	req.Model = selector(th.PendingModel)
+	req.Effort = th.PendingEffort
+	req.settingsVersion = th.SettingsVersion
+	req.settingsPending = req.Model != "" || req.Effort != ""
+	if req.ThreadID == "" {
+		req.Model = selector(firstNonEmpty(th.PendingModel, th.Model))
+		req.Effort = firstNonEmpty(th.PendingEffort, th.Effort)
+		if control {
+			req.Effort = firstNonEmpty(req.Effort, ctlEffortFallback)
+		}
+	}
 }
 
 // execTurn runs one turn and records its outcome.
@@ -613,6 +623,14 @@ func (e *Engine) execTurn(ctx context.Context, cs *convState, tr store.Turn, req
 			}
 			tr.ThreadID = threadID
 			return nil
+		},
+		SettingsApplied: func() error {
+			if !req.settingsPending {
+				return nil
+			}
+			return e.persist(ctx, "confirm native model settings", func(tx *store.Tx) error {
+				return tx.ConfirmModelSettings(id, tr.ThreadID, req.settingsVersion)
+			})
 		},
 		Started: func(codexTurnID string) {
 			touch()
