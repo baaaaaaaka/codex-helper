@@ -26,6 +26,7 @@ func TestEntryMigrationResumesAfterInterruptedStart(t *testing.T) {
 		Title:      "migration interrupted before publication: restart keeps the old chats and serves their messages",
 		Budget:     120 * time.Second,
 		NoStart:    true,
+		Golden:     migrationModelStatusGolden(),
 		Seam:       harness.Seam{Knobs: map[string]string{"Takeover": "3s"}},
 	})
 	defer s.Finish()

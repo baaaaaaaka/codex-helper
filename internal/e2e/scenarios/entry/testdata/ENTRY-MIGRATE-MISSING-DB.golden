@@ -17,7 +17,7 @@
    | <!-- codex-helper-outbox:<marker> --><p><strong>🤖 ✅ Codex answer:</strong></p>
    | <p>E2EANSWER-<n> answer for E2E-ENTRYMIGRATEMISSINGDB-before-loss-1</p>
    | <hr/>
-   | <p><strong>🔧 Helper:</strong> model - unknown</p>
+   | <p><strong>🔧 Helper:</strong> model - <native-model-status></p>
    | <p><strong>🔧 Helper:</strong> ✅ Codex finished responding.</p>
 
 == chat <chat:2> ""

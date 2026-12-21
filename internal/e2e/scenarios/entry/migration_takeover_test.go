@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -16,13 +17,38 @@ import (
 	"github.com/gofrs/flock"
 )
 
+// The fake app-server can finish the answer before or after the asynchronous
+// native settings read. Only these two fixture statuses are valid here.
+func migrationModelStatusGolden() harness.GoldenOptions {
+	return harness.GoldenOptions{Masks: []harness.Mask{{
+		Pattern: regexp.MustCompile(`model - (?:unknown|gpt-5-codex, effort - default, tier - standard)</p>`),
+		Replace: "model - <native-model-status></p>",
+		Reason:  "the native settings read can finish before or after the answer",
+	}}}
+}
+
+func TestMigrationModelStatusGoldenMask(t *testing.T) {
+	mask := migrationModelStatusGolden().Masks[0]
+	for _, status := range []string{"model - unknown</p>", "model - gpt-5-codex, effort - default, tier - standard</p>"} {
+		if got := mask.Pattern.ReplaceAllString(status, mask.Replace); got != mask.Replace {
+			t.Errorf("status %q: got %q", status, got)
+		}
+	}
+	for _, status := range []string{"model - wrong</p>", "model - gpt-5-codex, effort - high, tier - standard</p>"} {
+		if got := mask.Pattern.ReplaceAllString(status, mask.Replace); got != status {
+			t.Errorf("unexpected status %q was masked as %q", status, got)
+		}
+	}
+}
+
 func TestEntryMigrationResumesAfterCrashDuringImport(t *testing.T) {
 	harness.Parallel(t)
 	s := harness.NewScenario(t, "ENTRY-MIGRATE-IMPORT-CRASH", harness.Options{
 		Guarantees: []string{"entry-point", "auto-migrate", "R-1"},
 		Title:      "a crash with a partially written conversion never publishes it; restart preserves the original chat and thread",
 		Budget:     120 * time.Second, NoStart: true,
-		Seam: harness.Seam{Knobs: map[string]string{"Takeover": "3s"}},
+		Golden: migrationModelStatusGolden(),
+		Seam:   harness.Seam{Knobs: map[string]string{"Takeover": "3s"}},
 	})
 	defer s.Finish()
 	// Real historical rows keep the import transaction busy long enough to
@@ -45,7 +71,8 @@ func TestEntryMigrationTakeoverFencesWaitingOwner(t *testing.T) {
 		Guarantees: []string{"entry-point", "auto-migrate", "R-1"},
 		Title:      "another host completes migration while the first is frozen; the resumed first owner exits without touching Teams",
 		Budget:     120 * time.Second, NoStart: true,
-		Seam: harness.Seam{Hostname: "host-a", Knobs: map[string]string{"Takeover": "3s"}},
+		Golden: migrationModelStatusGolden(),
+		Seam:   harness.Seam{Hostname: "host-a", Knobs: map[string]string{"Takeover": "3s"}},
 		Invariants: harness.Invariants{Except: []harness.Exception{{Invariant: harness.InvCleanStop,
 			Match: `cxp-1 exited on its own with "exit status 1"`, Reason: "the resumed superseded startup must exit with a fence error"}}},
 	})
@@ -99,7 +126,8 @@ func TestEntryMigrationTakeoverFencesImporter(t *testing.T) {
 		Guarantees: []string{"entry-point", "auto-migrate", "R-1"},
 		Title:      "an importer frozen while building its temporary store loses ownership; it cannot publish when it resumes and the next host recovers",
 		Budget:     120 * time.Second, NoStart: true,
-		Seam: harness.Seam{Hostname: "host-a", Knobs: map[string]string{"Takeover": "3s"}},
+		Golden: migrationModelStatusGolden(),
+		Seam:   harness.Seam{Hostname: "host-a", Knobs: map[string]string{"Takeover": "3s"}},
 		Invariants: harness.Invariants{Except: []harness.Exception{{Invariant: harness.InvCleanStop,
 			Match: `cxp-1 exited on its own with "exit status 1"`, Reason: "the superseded importer exits with a fence error"}}},
 	})
@@ -147,6 +175,7 @@ func testEntryMigrationRefusesLostDatabase(t *testing.T, kind string) {
 		Guarantees: []string{"entry-point"},
 		Title:      "loss of an already published database stops startup; the old backup is never mistaken for current data or replaced by an empty store",
 		Budget:     90 * time.Second, NoStart: true,
+		Golden: migrationModelStatusGolden(),
 		Invariants: harness.Invariants{Except: []harness.Exception{{Invariant: harness.InvCleanStop,
 			Match: `cxp-2 exited on its own with "exit status 1"`, Reason: "missing published data must fail closed"}}},
 	})
