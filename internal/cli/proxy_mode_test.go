@@ -7,7 +7,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/baaaaaaaka/codex-helper/internal/config"
 )
@@ -193,7 +192,7 @@ func TestEnsureProxyPreferenceServiceDefaultsToDirectWithoutPrompt(t *testing.T)
 		t.Fatal("service mode should not allow proxy preference prompts")
 	}
 
-	got, cfg, err := runEnsureProxyPreferenceWithTimeout(t, store, false)
+	got, cfg, err := ensureProxyPreferenceWithoutReading(t, store)
 	if err != nil {
 		t.Fatalf("ensureProxyPreference error: %v", err)
 	}
@@ -227,7 +226,7 @@ func TestEnsureProxyPreferenceNonTerminalDefaultsToDirectWithoutPrompt(t *testin
 		t.Fatal("non-terminal stdin should not allow proxy preference prompts")
 	}
 
-	got, cfg, err := runEnsureProxyPreferenceWithTimeout(t, store, false)
+	got, cfg, err := ensureProxyPreferenceWithoutReading(t, store)
 	if err != nil {
 		t.Fatalf("ensureProxyPreference error: %v", err)
 	}
@@ -326,29 +325,17 @@ func TestEnsureProxyPreferenceWithReaderUsesProvidedInput(t *testing.T) {
 	}
 }
 
-func runEnsureProxyPreferenceWithTimeout(t *testing.T, store *config.Store, allowPrompt bool) (bool, config.Config, error) {
+func ensureProxyPreferenceWithoutReading(t *testing.T, store *config.Store) (bool, config.Config, error) {
 	t.Helper()
-	type result struct {
-		enabled bool
-		cfg     config.Config
-		err     error
-	}
-	done := make(chan result, 1)
-	go func() {
-		enabled, cfg, err := ensureProxyPreferenceWithReaderMode(context.Background(), store, "", io.Discard, bufio.NewReader(&blockingProxyPreferenceReader{}), allowPrompt)
-		done <- result{enabled: enabled, cfg: cfg, err: err}
-	}()
-	select {
-	case got := <-done:
-		return got.enabled, got.cfg, got.err
-	case <-time.After(5 * time.Second):
-		t.Fatal("ensureProxyPreference blocked on stdin")
-		return false, config.Config{}, nil
-	}
+	reader := &unexpectedProxyPreferenceReader{t: t}
+	return ensureProxyPreferenceWithReaderMode(context.Background(), store, "", io.Discard, bufio.NewReader(reader), false)
 }
 
-type blockingProxyPreferenceReader struct{}
+type unexpectedProxyPreferenceReader struct {
+	t *testing.T
+}
 
-func (*blockingProxyPreferenceReader) Read([]byte) (int, error) {
-	select {}
+func (r *unexpectedProxyPreferenceReader) Read([]byte) (int, error) {
+	r.t.Error("non-interactive proxy preference read from stdin")
+	return 0, io.EOF
 }
