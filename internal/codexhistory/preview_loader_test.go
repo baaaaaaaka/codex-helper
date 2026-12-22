@@ -1,6 +1,9 @@
 package codexhistory
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 // Full state inspection is test-only; the runtime queries candidate keys.
 type previewLoadedEntry struct {
@@ -9,12 +12,12 @@ type previewLoadedEntry struct {
 }
 
 func (store *sessionPreviewSQLiteStore) load(path string, wantMessages bool, wantSeen bool) (previewLoadedEntry, bool, error) {
-	header, ok, err := store.loadHeader(path)
+	header, ok, err := store.loadHeader(context.Background(), path)
 	entry := previewLoadedEntry{sessionPreviewSQLiteEntry: header}
 	if err != nil || !ok {
 		return entry, ok, err
 	}
-	if err := store.loadMessages(&entry.sessionPreviewSQLiteEntry, wantMessages); err != nil {
+	if err := store.loadMessages(context.Background(), &entry.sessionPreviewSQLiteEntry, wantMessages); err != nil {
 		return previewLoadedEntry{}, false, err
 	}
 	if wantSeen {
@@ -98,5 +101,5 @@ func (store *sessionPreviewSQLiteStore) loadSeenState(entry *previewLoadedEntry)
 	for key, kind := range entry.seen.fallbackSourceKind {
 		entry.seen.bytes += int64(len(key) + len(kind) + 128)
 	}
-	return store.checkRevision(entry.sessionPreviewSQLiteEntry)
+	return store.checkRevision(context.Background(), entry.sessionPreviewSQLiteEntry)
 }

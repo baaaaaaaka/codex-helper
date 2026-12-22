@@ -490,7 +490,11 @@ func TestCatalogIdenticalConcurrentWritersCommitOnlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash, hashSize, _ := sessionPreviewPrefixTailHash(source, info.Size())
+	hash, err := sessionPrefixDigest(context.Background(), source, info.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hashSize := info.Size()
 	entry := catalogSessionMetaEntry{path: source, fileKey: newFileCacheKey(source, info), parsedOffset: info.Size(), prefixTailHash: hash, prefixTailSize: hashSize, meta: meta}
 	storeOne, err := currentCatalogSQLiteStore(source)
 	if err != nil {

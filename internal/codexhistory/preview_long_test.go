@@ -1,6 +1,7 @@
 package codexhistory
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,7 +40,7 @@ func TestSessionPreviewHiddenLongSequenceFlushesBothBudgets(t *testing.T) {
 	if commits != 2 {
 		t.Fatalf("time budget commits=%d, want 2", commits)
 	}
-	entry, _, err := store.loadHeader(path)
+	entry, _, err := store.loadHeader(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

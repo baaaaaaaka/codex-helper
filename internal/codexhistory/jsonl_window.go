@@ -36,7 +36,7 @@ func readJSONLWindow(ctx context.Context, source io.ReaderAt, offset, size int64
 		}
 		aligned = previous[0] == '\n'
 	}
-	reader := bufio.NewReaderSize(io.NewSectionReader(source, offset, size), 64*1024)
+	reader := bufio.NewReaderSize(jsonlContextReader{ctx, io.NewSectionReader(source, offset, size)}, 64*1024)
 	var consumed int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -62,4 +62,16 @@ func readJSONLWindow(ctx context.Context, source io.ReaderAt, offset, size int64
 			return ctx.Err()
 		}
 	}
+}
+
+type jsonlContextReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r jsonlContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
 }

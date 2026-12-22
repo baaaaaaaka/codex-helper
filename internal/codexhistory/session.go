@@ -59,17 +59,32 @@ func ReadSessionPreviewMessages(filePath string, maxMessages int) ([]Message, er
 }
 
 func ReadSessionPreviewText(filePath string, maxMessages int, maxLen int) (string, error) {
-	if maxMessages > 0 || maxLen > 0 {
-		msgs, err := ReadSessionPreviewMessages(filePath, maxMessages)
+	return ReadSessionPreviewTextContext(context.Background(), filePath, maxMessages, maxLen)
+}
+
+func ReadSessionPreviewTextContext(ctx context.Context, filePath string, maxMessages, maxLen int) (string, error) {
+	if maxMessages > 0 {
+		msgs, err := readRecentSessionMessagesContext(ctx, filePath, maxMessages, projectPreviewMessage)
 		if err != nil {
 			return "", err
 		}
 		return FormatPreviewMessages(msgs, maxLen), nil
 	}
-	return readSessionPreviewTextCached(filePath)
+	msgs, text, err := readSessionPreviewCacheValue(ctx, filePath, maxLen > 0)
+	if err == nil && maxLen > 0 {
+		text = FormatPreviewMessages(msgs, maxLen)
+	}
+	return text, err
 }
 
 func readSessionMessages(filePath string, maxMessages int, project messageProjector) ([]Message, error) {
+	return readSessionMessagesContext(context.Background(), filePath, maxMessages, project)
+}
+
+func readSessionMessagesContext(ctx context.Context, filePath string, maxMessages int, project messageProjector) ([]Message, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -80,6 +95,9 @@ func readSessionMessages(filePath string, maxMessages int, project messageProjec
 	reader := bufio.NewReaderSize(f, 64*1024)
 	seenMessages := newMessageSeenState()
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		line, err := reader.ReadBytes('\n')
 		if err != nil && err != io.EOF {
 			return nil, err
@@ -108,10 +126,22 @@ func readSessionMessages(filePath string, maxMessages int, project messageProjec
 }
 
 func readRecentSessionMessages(filePath string, maxMessages int, project messageProjector) ([]Message, error) {
+	return readRecentSessionMessagesContext(context.Background(), filePath, maxMessages, project)
+}
+
+func readRecentSessionMessagesContext(ctx context.Context, filePath string, maxMessages int, project messageProjector) ([]Message, error) {
 	if maxMessages <= 0 {
-		return readSessionMessages(filePath, maxMessages, project)
+		return readSessionMessagesContext(ctx, filePath, maxMessages, project)
 	}
-	info, err := os.Stat(filePath)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +158,7 @@ func readRecentSessionMessages(filePath string, maxMessages int, project message
 	}
 	for {
 		offset := size - window
-		msgs, err := readSessionMessagesWindow(filePath, offset, window, maxMessages, project)
+		msgs, err := readSessionMessagesWindowFrom(ctx, f, offset, window, maxMessages, project)
 		if err != nil {
 			return nil, err
 		}
@@ -152,10 +182,10 @@ func readSessionMessagesWindow(filePath string, offset int64, size int64, maxMes
 		return nil, err
 	}
 	defer f.Close()
-	return readSessionMessagesWindowFrom(f, offset, size, maxMessages, project, seenStates...)
+	return readSessionMessagesWindowFrom(context.Background(), f, offset, size, maxMessages, project, seenStates...)
 }
 
-func readSessionMessagesWindowFrom(f *os.File, offset, size int64, maxMessages int, project messageProjector, seenStates ...*messageSeenState) ([]Message, error) {
+func readSessionMessagesWindowFrom(ctx context.Context, f *os.File, offset, size int64, maxMessages int, project messageProjector, seenStates ...*messageSeenState) ([]Message, error) {
 	if size <= 0 {
 		return nil, nil
 	}
@@ -164,7 +194,7 @@ func readSessionMessagesWindowFrom(f *os.File, offset, size int64, maxMessages i
 	if len(seenStates) > 0 && seenStates[0] != nil {
 		seen = seenStates[0]
 	}
-	err := visitSessionMessagesWindowFrom(f, offset, size, project, func(msg Message) {
+	err := visitSessionMessagesWindowFrom(ctx, f, offset, size, project, func(msg Message) {
 		if markMessageSeen(msg, seen, project != nil) {
 			appendMessage(&ring, msg, maxMessages)
 		}
@@ -172,11 +202,11 @@ func readSessionMessagesWindowFrom(f *os.File, offset, size int64, maxMessages i
 	return ring, err
 }
 
-func visitSessionMessagesWindowFrom(f *os.File, offset, size int64, project messageProjector, visit func(Message)) error {
+func visitSessionMessagesWindowFrom(ctx context.Context, f *os.File, offset, size int64, project messageProjector, visit func(Message)) error {
 	if sessionMessagesWindowReadHook != nil {
 		sessionMessagesWindowReadHook(offset, size)
 	}
-	return readJSONLWindow(context.Background(), f, offset, size, func(line []byte) error {
+	return readJSONLWindow(ctx, f, offset, size, func(line []byte) error {
 		for _, msg := range parseLineMessages(line) {
 			if project != nil {
 				var keep bool

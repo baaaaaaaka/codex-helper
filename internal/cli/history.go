@@ -25,7 +25,7 @@ var (
 	runCodexSessionFunc        = runCodexSession
 	runCodexNewSessionFn       = runCodexNewSession
 	runCodexForkSessionFn      = runCodexForkSession
-	findSessionWithProjectFunc = codexhistory.FindSessionWithProject
+	findSessionWithProjectFunc = codexhistory.FindSessionForOpen
 	ensureProxyPreferenceFunc  = ensureProxyPreference
 	ensureProfileFunc          = ensureProfile
 	persistProxyPreferenceFunc = persistProxyPreference
@@ -311,12 +311,21 @@ func runHistoryTui(cmd *cobra.Command, root *rootOptions, profileRef string, cod
 				return update.CheckForUpdate(ctx, update.CheckOptions{InstalledVersion: version, Timeout: 8 * time.Second})
 			}
 		}
+		loader := codexhistory.NewProjectSummaryLoader(paths.CodexDir, refreshInterval > 0)
 		selection, err := selectSession(ctx, tui.Options{
 			LoadProjects: func(ctx context.Context) ([]codexhistory.Project, error) {
-				return loadHistoryTuiProjects(ctx, paths.CodexDir, excluded...)
+				projects, _, err := loader.Load(ctx, nil)
+				return filterHistoryTuiProjects(projects, excluded...), err
+			},
+			LoadChangedProjects: func(ctx context.Context) ([]codexhistory.Project, bool, error) {
+				projects, changed, err := loader.Refresh(ctx)
+				if !changed || err != nil {
+					return nil, changed, err
+				}
+				return filterHistoryTuiProjects(projects, excluded...), true, nil
 			},
 			LoadInitialProjects: func(ctx context.Context, publish func([]codexhistory.Project)) ([]codexhistory.Project, error) {
-				projects, err := codexhistory.DiscoverProjectSummariesWithRecent(ctx, paths.CodexDir, func(recent []codexhistory.Project) {
+				projects, _, err := loader.Load(ctx, func(recent []codexhistory.Project) {
 					recent = filterHistoryTuiProjects(recent, excluded...)
 					if len(codexhistory.FilterUserVisibleProjects(recent)) > 0 {
 						publish(recent)
@@ -346,6 +355,7 @@ func runHistoryTui(cmd *cobra.Command, root *rootOptions, profileRef string, cod
 			},
 			CheckUpdate: checkUpdate,
 		})
+		loader.Close()
 		if err != nil {
 			var upd tui.UpdateRequested
 			if errors.As(err, &upd) {
@@ -377,6 +387,19 @@ func runHistoryTui(cmd *cobra.Command, root *rootOptions, profileRef string, cod
 		}
 		if selection == nil {
 			return nil
+		}
+		if selection.Recent {
+			// A duplicate outside the bounded startup view can change the
+			// canonical file. Confirm the displayed target before dispatch.
+			session, project, err := findSessionWithProjectFunc(paths.CodexDir, selection.SourceThreadID)
+			if err != nil {
+				return err
+			}
+			if session == nil || project == nil || session.FilePath != selection.Session.FilePath ||
+				len(codexhistory.FilterUserVisibleProjects(filterHistoryTuiProjects([]codexhistory.Project{*project}, excluded...))) == 0 {
+				return fmt.Errorf("session %q changed while loading history", selection.SourceThreadID)
+			}
+			selection.Session, selection.Project = *session, *project
 		}
 		if selection.Action == tui.SelectionActionFork {
 			if selection.RowKind != tui.SelectionRowKindMain || strings.TrimSpace(selection.SourceThreadID) == "" || selection.SourceThreadID != strings.TrimSpace(selection.Session.SessionID) {

@@ -135,6 +135,10 @@ func openCatalogSQLite(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// Additive indexes also work with running readers of the original v5 schema.
+	// A busy writer can leave their creation to a later open.
+	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS session_meta_recent ON session_meta(is_subagent, source_mtime_ns DESC, path)`)
+	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS session_meta_session_id ON session_meta(session_id)`)
 	if err := secureCacheV2Database(path, false); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -366,6 +370,10 @@ func prefetchCatalogMetadata(ctx context.Context, root string, paths []string) c
 	if err != nil {
 		return ctx
 	}
+	return store.prefetchSessionMeta(ctx, paths)
+}
+
+func (store *catalogSQLiteStore) prefetchSessionMeta(ctx context.Context, paths []string) context.Context {
 	entries := make(map[string]*catalogSessionMetaEntry, len(paths))
 	values := make([]catalogSessionMetaEntry, len(paths))
 	scanner := newCatalogMetaScanner()
@@ -505,9 +513,7 @@ func upsertCatalogSessionMeta(ctx context.Context, tx *sql.Tx, entry catalogSess
 		subagent_type = excluded.subagent_type,
 		parent_thread_id = excluded.parent_thread_id,
 		is_summary = excluded.is_summary
-	WHERE NOT (excluded.is_summary=1 AND is_summary=0
-        AND (source_size,source_mtime_ns,source_mode,source_dev,source_ino,has_ctime,source_ctime_ns)
-        IS (excluded.source_size,excluded.source_mtime_ns,excluded.source_mode,excluded.source_dev,excluded.source_ino,excluded.has_ctime,excluded.source_ctime_ns))
+	WHERE NOT (excluded.is_summary=1 AND is_summary=0)
     AND (parsed_offset <> excluded.parsed_offset
 		OR prefix_tail_hash <> excluded.prefix_tail_hash
 		OR prefix_tail_size <> excluded.prefix_tail_size

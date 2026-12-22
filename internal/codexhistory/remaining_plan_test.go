@@ -131,7 +131,7 @@ func TestPreviewModeSwitchReusesUncommittedTail(t *testing.T) {
 		if err != nil || strings.Count(text, "Codex answer:") != i+1 {
 			t.Fatalf("text %d: %v", i, err)
 		}
-		messages, _, err := readSessionPreviewCacheValueSQLite(path, true)
+		messages, _, err := readSessionPreviewCacheValueSQLiteContext(context.Background(), path, true)
 		if err != nil || len(messages) != i+1 {
 			t.Fatalf("messages %d: got %d %v", i, len(messages), err)
 		}
@@ -158,7 +158,7 @@ func TestPreviewModeSwitchReusesUncommittedTail(t *testing.T) {
 	}
 	sessionMessagesWindowReadHook = nil
 	resetSessionPreviewSQLiteForTest()
-	messages, _, err := readSessionPreviewCacheValueSQLite(path, true)
+	messages, _, err := readSessionPreviewCacheValueSQLiteContext(context.Background(), path, true)
 	if err != nil || len(messages) != 14 {
 		t.Fatalf("flushed reopen: %d %v", len(messages), err)
 	}

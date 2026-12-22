@@ -2,6 +2,7 @@ package codexhistory
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,10 @@ func collectSessionFilesContext(ctx context.Context, sessionsDir string) ([]stri
 			return err
 		}
 		if err != nil {
-			return nil
+			if path != sessionsDir && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
 		}
 		if d.IsDir() {
 			return nil

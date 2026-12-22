@@ -2,8 +2,21 @@ package codexhistory
 
 import (
 	"errors"
+	"fmt"
 	"os"
 )
+
+// SessionFileRevision is a comparable stamp for a file observed by a browser.
+type SessionFileRevision struct{ stamp fileCacheKey }
+
+func (r SessionFileRevision) String() string {
+	s := r.stamp
+	return fmt.Sprintf("%t:%s:%d:%d:%t:%d", s.HasFileID, s.DevKind, s.Dev, s.Ino, s.HasCtime, s.CtimeUnixNano)
+}
+
+func SessionRevision(path string, info os.FileInfo) SessionFileRevision {
+	return SessionFileRevision{summaryFileStamp(path, info)}
+}
 
 // A cached checkpoint must describe the same snapshot that was parsed. The
 // descriptor pins file identity across rename; stat also catches in-place

@@ -46,6 +46,7 @@ type Selection struct {
 	Action         SelectionAction
 	RowKind        SelectionRowKind
 	SourceThreadID string
+	Recent         bool
 	Project        codexhistory.Project
 	Session        codexhistory.Session
 	Cwd            string
@@ -71,6 +72,9 @@ const (
 type Options struct {
 	// LoadProjects returns a snapshot; callers must not mutate its slices after return.
 	LoadProjects func(context.Context) ([]codexhistory.Project, error)
+	// LoadChangedProjects lets an automatic refresh keep the current revision
+	// when the source did not change.
+	LoadChangedProjects func(context.Context) ([]codexhistory.Project, bool, error)
 	// LoadInitialProjects can publish one usable recent snapshot before returning
 	// the complete snapshot. It is called only at selector startup.
 	LoadInitialProjects func(context.Context, func([]codexhistory.Project)) ([]codexhistory.Project, error)
@@ -133,6 +137,7 @@ type previewCacheMeta struct {
 	modTime       time.Time
 	filterVersion string
 	maxMessages   int
+	revision      codexhistory.SessionFileRevision
 }
 
 func (m previewCacheMeta) equal(other previewCacheMeta) bool {
@@ -140,7 +145,7 @@ func (m previewCacheMeta) equal(other previewCacheMeta) bool {
 		m.size == other.size &&
 		m.modTime.Equal(other.modTime) &&
 		m.filterVersion == other.filterVersion &&
-		m.maxMessages == other.maxMessages
+		m.maxMessages == other.maxMessages && m.revision == other.revision
 }
 
 type previewCacheEntry struct {
@@ -258,6 +263,7 @@ type uiState struct {
 
 	projects         []codexhistory.Project
 	loadError        error
+	projectsRecent   bool
 	loadingProjects  bool
 	loadingStartedAt time.Time
 	focus            string
@@ -283,6 +289,7 @@ type uiState struct {
 	aaaEnabled      bool
 
 	expandedSessions  map[string]bool
+	previewInspected  bool
 	previewCache      map[string]previewCacheEntry
 	previewError      map[string]previewErrorEntry
 	previewLoading    map[string]previewCacheMeta
@@ -473,7 +480,9 @@ func SelectSession(ctx context.Context, opts Options) (*Selection, error) {
 						if ev.err == nil || len(state.projects) == 0 {
 							state.pendingSelection = state.currentSelection
 							state.projects = ev.projects
+							state.projectsRecent = ev.recent
 							state.projectRevision++
+							state.previewInspected = false
 						}
 						state.loadError = ev.err
 					default:
@@ -512,6 +521,7 @@ func SelectSession(ctx context.Context, opts Options) (*Selection, error) {
 					}
 				}
 			case "refresh":
+				state.previewInspected = false
 				if !state.loadingProjects {
 					refreshStatePreserveSelection(ctx, state, opts)
 				}
@@ -783,6 +793,7 @@ func handleKey(
 			Action:         SelectionActionFork,
 			RowKind:        SelectionRowKindMain,
 			SourceThreadID: strings.TrimSpace(selectedSession.SessionID),
+			Recent:         state.projectsRecent,
 			Project:        selectedProject,
 			Session:        *selectedSession,
 			UseProxy:       state.proxyEnabled,
@@ -800,6 +811,7 @@ func handleKey(
 				Action:         SelectionActionOpen,
 				RowKind:        rowKind,
 				SourceThreadID: strings.TrimSpace(selectedSession.SessionID),
+				Recent:         state.projectsRecent,
 				Project:        selectedProject,
 				Session:        *selectedSession,
 				UseProxy:       state.proxyEnabled,
@@ -853,6 +865,7 @@ func handleKey(
 }
 
 func refreshState(ctx context.Context, state *uiState, opts Options) {
+	state.previewInspected = false
 	if state.workers != nil {
 		state.workers.requestRefresh(false)
 		return
@@ -1188,6 +1201,10 @@ func ensurePreview(
 	}
 	if state.workers != nil {
 		state.selectPreviewRead(cacheKey)
+		if state.previewInspected {
+			return
+		}
+		state.previewInspected = true
 	}
 	maxMessages := opts.PreviewMessages
 	meta, err := previewCacheMetaFor(filePath, maxMessages)
@@ -1235,6 +1252,7 @@ func previewCacheMetaFor(filePath string, maxMessages int) (previewCacheMeta, er
 	}
 	meta.size = info.Size()
 	meta.modTime = info.ModTime()
+	meta.revision = codexhistory.SessionRevision(meta.path, info)
 	return meta, nil
 }
 
@@ -2275,6 +2293,7 @@ func previewMetaRevision(meta previewCacheMeta) string {
 		strconv.FormatInt(meta.modTime.UnixNano(), 10),
 		strings.TrimSpace(meta.filterVersion),
 		strconv.Itoa(meta.maxMessages),
+		meta.revision.String(),
 	}, ":")
 }
 

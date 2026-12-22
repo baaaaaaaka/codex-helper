@@ -11,6 +11,7 @@ from pathlib import Path
 CACHE_NAME = "preview.sqlite3"
 PHASES = ("exact-hit", "close", "reopen", "batched-small", "threshold-append")
 MARKER_RE = re.compile(r"CXP_PREVIEW_IO_PHASE ([a-z-]+)")
+PREFIX_BYTES_RE = re.compile(r"CXP_PREVIEW_IO_PREFIX_BYTES (\d+)")
 CALL_RE = re.compile(
     r"\b(read|pread64|pwrite64|write|writev|fdatasync|fsync|ftruncate|unlink|unlinkat|"
     r"rename|renameat|chmod|fchmodat|msync)\("
@@ -34,8 +35,11 @@ def main() -> None:
     current: str | None = None
     source_reads = {phase: 0 for phase in PHASES}
     database_reads = {phase: 0 for phase in PHASES}
+    prefix_bytes = 0
 
     for line in trace:
+        if size := PREFIX_BYTES_RE.search(line):
+            prefix_bytes = int(size.group(1))
         marker = MARKER_RE.search(line)
         if marker:
             name = marker.group(1)
@@ -100,17 +104,20 @@ def main() -> None:
     if not 64 * 1024 <= written_bytes <= 512 * 1024:
         fail(f"64 KiB append wrote an unexpected {written_bytes} cache bytes", [line for _, line in threshold])
 
-    # The large fixture has 60,000 visible messages. Warm appends must not
-    # restore every seen key, and exact hits must not reload the full payload.
-    for phase, budget in {"exact-hit": 4096, "close": 0, "reopen": 65536,
-                          "batched-small": 512 * 1024, "threshold-append": 1024 * 1024}.items():
+    # Allow one prefix verification per changed source and a bounded read
+    # of its new records. Unchanged reads must stay independent of source size.
+    if not prefix_bytes:
+        fail("missing source prefix size")
+    for phase, budget in {"exact-hit": 0, "close": 0, "reopen": 65536,
+                          "batched-small": prefix_bytes + 4096,
+                          "threshold-append": prefix_bytes + 256 * 1024}.items():
         if source_reads[phase] > budget:
             fail(f"{phase} reread {source_reads[phase]} source bytes; budget={budget}")
     for phase, budget in {"exact-hit": 65536, "batched-small": 1024 * 1024,
                           "threshold-append": 1024 * 1024}.items():
         if database_reads[phase] > budget:
             fail(f"{phase} read {database_reads[phase]} SQLite bytes; budget={budget}")
-    if source_reads["exact-hit"] == 0 or database_reads["reopen"] == 0:
+    if source_reads["batched-small"] == 0 or database_reads["reopen"] == 0:
         fail("trace did not capture source and SQLite reads")
 
     print(f"preview-cache reads: source={source_reads}; SQLite={database_reads}")

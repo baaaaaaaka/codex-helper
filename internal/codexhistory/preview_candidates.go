@@ -1,6 +1,7 @@
 package codexhistory
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"strings"
@@ -8,13 +9,13 @@ import (
 
 // Parse once before consulting dedupe state. A hidden record needs no lookup;
 // candidates must retain their order, including locally repeated records.
-func (store *sessionPreviewSQLiteStore) readAppendCandidates(f *os.File, entry sessionPreviewSQLiteEntry, offset, size int64) ([]Message, sessionPreviewSeenDelta, error) {
+func (store *sessionPreviewSQLiteStore) readAppendCandidates(ctx context.Context, f *os.File, entry sessionPreviewSQLiteEntry, offset, size int64) ([]Message, sessionPreviewSeenDelta, error) {
 	var candidates []Message
-	err := visitSessionMessagesWindowFrom(f, offset, size, projectPreviewMessage, func(msg Message) { candidates = append(candidates, msg) })
+	err := visitSessionMessagesWindowFrom(ctx, f, offset, size, projectPreviewMessage, func(msg Message) { candidates = append(candidates, msg) })
 	if err != nil || len(candidates) == 0 {
 		return nil, sessionPreviewSeenDelta{}, err
 	}
-	seen, err := store.loadCandidateSeen(entry, candidates)
+	seen, err := store.loadCandidateSeen(ctx, entry, candidates)
 	if err != nil {
 		return nil, sessionPreviewSeenDelta{}, err
 	}
@@ -38,7 +39,7 @@ func (store *sessionPreviewSQLiteStore) readAppendCandidates(f *os.File, entry s
 	return out, delta, nil
 }
 
-func (store *sessionPreviewSQLiteStore) loadCandidateSeen(entry sessionPreviewSQLiteEntry, messages []Message) (*messageSeenState, error) {
+func (store *sessionPreviewSQLiteStore) loadCandidateSeen(ctx context.Context, entry sessionPreviewSQLiteEntry, messages []Message) (*messageSeenState, error) {
 	seen := newMessageSeenState()
 	sources, fallback := map[string]bool{}, map[string]bool{}
 	for _, msg := range messages {
@@ -49,7 +50,7 @@ func (store *sessionPreviewSQLiteStore) loadCandidateSeen(entry sessionPreviewSQ
 			fallback[key] = true
 		}
 	}
-	tx, err := store.db.Begin()
+	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +80,7 @@ func (store *sessionPreviewSQLiteStore) loadCandidateSeen(entry sessionPreviewSQ
 			for _, key := range keys[start:end] {
 				args = append(args, key)
 			}
-			rows, err := tx.Query(query.query+strings.TrimSuffix(strings.Repeat("?,", end-start), ",")+")", args...)
+			rows, err := tx.QueryContext(ctx, query.query+strings.TrimSuffix(strings.Repeat("?,", end-start), ",")+")", args...)
 			if err != nil {
 				return nil, err
 			}

@@ -11,8 +11,8 @@ import (
 )
 
 // fileCacheKey captures both cheap metadata and stable file identity. Exact
-// matches avoid all parsing; append paths additionally verify a bounded hash at
-// the previous complete-line cursor before trusting an older cache row.
+// matches avoid all parsing. Append paths verify the complete previous prefix
+// before trusting an older cache row.
 type fileCacheKey struct {
 	Size          int64
 	MtimeUnixNano int64
@@ -35,7 +35,10 @@ func matchesFileInfo(path string, info os.FileInfo, key fileCacheKey) bool {
 	if info == nil {
 		return false
 	}
-	current := newFileCacheKey(path, info)
+	return matchesFileCacheKey(newFileCacheKey(path, info), key)
+}
+
+func matchesFileCacheKey(current, key fileCacheKey) bool {
 	if current.Size != key.Size || current.MtimeUnixNano != key.MtimeUnixNano || current.Mode != key.Mode {
 		return false
 	}
@@ -62,7 +65,7 @@ func cacheDeviceID(key fileCacheKey) string {
 func decodeCacheDeviceID(key *fileCacheKey, value string) {
 	key.DevKind = ""
 	if kind, id, ok := strings.Cut(value, ":"); ok {
-		if kind != "ext4-fsid" {
+		if kind != "ext4-fsid" && kind != "btrfs-fsid" {
 			key.DevKind, key.Dev = "invalid", 0
 			return
 		}
@@ -76,6 +79,14 @@ func decodeCacheDeviceID(key *fileCacheKey, value string) {
 }
 
 func newFileCacheKey(path string, info os.FileInfo) fileCacheKey {
+	key := nativeFileCacheKey(info)
+	if info != nil {
+		platformFileCacheKey(path, info, &key)
+	}
+	return key
+}
+
+func nativeFileCacheKey(info os.FileInfo) fileCacheKey {
 	key := fileCacheKey{}
 	if info == nil {
 		return key
@@ -86,12 +97,10 @@ func newFileCacheKey(path string, info os.FileInfo) fileCacheKey {
 
 	value := reflect.ValueOf(info.Sys())
 	if !value.IsValid() {
-		platformFileCacheKey(path, info, &key)
 		return key
 	}
 	if value.Kind() == reflect.Ptr {
 		if value.IsNil() {
-			platformFileCacheKey(path, info, &key)
 			return key
 		}
 		value = value.Elem()
@@ -109,7 +118,6 @@ func newFileCacheKey(path string, info os.FileInfo) fileCacheKey {
 			key.CtimeUnixNano = ctime
 		}
 	}
-	platformFileCacheKey(path, info, &key)
 	return key
 }
 

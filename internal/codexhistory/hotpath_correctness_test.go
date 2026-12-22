@@ -56,14 +56,14 @@ func TestSessionPreviewCandidateKeysMatchFullParseAcrossBatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, _, err := store.loadHeader(path)
+	entry, _, err := store.loadHeader(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.db.Exec(`UPDATE preview_session SET generation=generation+1 WHERE id=?`, entry.sessionID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.loadCandidateSeen(entry, []Message{{sourceID: "response_item:a"}}); err != errSessionPreviewSQLiteConflict {
+	if _, err := store.loadCandidateSeen(context.Background(), entry, []Message{{sourceID: "response_item:a"}}); err != errSessionPreviewSQLiteConflict {
 		t.Fatalf("stale candidate snapshot: %v", err)
 	}
 }
@@ -208,7 +208,7 @@ func TestSessionPreviewRecoversWhenPeerReplacesDatabase(t *testing.T) {
 func TestSessionPreviewSQLiteEvictionCannotReuseRevision(t *testing.T) {
 	setTestUserCacheDir(t)
 	path, store := newSessionPreviewCachedFile(t, previewRecord(0)+"\n")
-	stale, _, err := store.loadHeader(path)
+	stale, _, err := store.loadHeader(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,17 +219,17 @@ func TestSessionPreviewSQLiteEvictionCannotReuseRevision(t *testing.T) {
 	if _, err := ReadSessionPreviewText(path, 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	current, _, err := store.loadHeader(path)
+	current, _, err := store.loadHeader(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if current.sessionID == stale.sessionID {
 		t.Fatal("an evicted cache ID was reused; generation/offset/ordinal no longer identify a revision")
 	}
-	if _, err := store.loadCandidateSeen(stale, []Message{{sourceID: "message:0"}}); err != errSessionPreviewSQLiteConflict {
+	if _, err := store.loadCandidateSeen(context.Background(), stale, []Message{{sourceID: "message:0"}}); err != errSessionPreviewSQLiteConflict {
 		t.Fatalf("candidate lookup accepted evicted revision: %v", err)
 	}
-	if err := store.append(stale, current.fileKey, current.offset, current.prefixTailHash, current.prefixTailSize, nil, sessionPreviewSeenDelta{}); err != errSessionPreviewSQLiteConflict {
+	if err := store.append(context.Background(), stale, current.fileKey, current.offset, current.prefixTailHash, current.prefixTailSize, nil, sessionPreviewSeenDelta{}); err != errSessionPreviewSQLiteConflict {
 		t.Fatalf("append accepted evicted revision: %v", err)
 	}
 }

@@ -314,7 +314,7 @@ func TestPreviewMessagesThenTextAfterColdAppend(t *testing.T) {
 	path, _ := newSessionPreviewCachedFile(t, previewRecord(0)+"\n")
 	resetSessionPreviewSQLiteForTest()
 	appendPreviewLine(t, path, previewRecord(1))
-	messages, _, err := readSessionPreviewCacheValueSQLite(path, true)
+	messages, _, err := readSessionPreviewCacheValueSQLiteContext(context.Background(), path, true)
 	if err != nil || len(messages) != 2 {
 		t.Fatalf("messages: %+v %v", messages, err)
 	}
@@ -354,7 +354,7 @@ func TestPreviewSourceChangedDuringParseDoesNotPublishCheckpoint(t *testing.T) {
 	lockCodexHistoryTestHooks(t)
 	setTestUserCacheDir(t)
 	path, store := newSessionPreviewCachedFile(t, previewRecord(0)+"\n")
-	initial, _, err := store.loadHeader(path)
+	initial, _, err := store.loadHeader(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,10 +379,10 @@ func TestPreviewSourceChangedDuringParseDoesNotPublishCheckpoint(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := readSessionPreviewCacheValueSQLite(path, false); err == nil {
+	if _, _, err := readSessionPreviewCacheValueSQLiteContext(context.Background(), path, false); err == nil {
 		t.Fatal("changed snapshot was accepted")
 	}
-	after, _, err := store.loadHeader(path)
+	after, _, err := store.loadHeader(context.Background(), path)
 	if err != nil || after.offset != initial.offset || after.generation != initial.generation {
 		t.Fatalf("checkpoint changed: %+v %v", after, err)
 	}
@@ -437,7 +437,7 @@ func TestHistoryPartialTailOnlyReadsTailWithoutWriting(t *testing.T) {
 func TestPreviewHeaderReadDetectsPeerEviction(t *testing.T) {
 	setTestUserCacheDir(t)
 	path, store := newSessionPreviewCachedFile(t, previewRecord(0)+"\n")
-	entry, found, err := store.loadHeader(path)
+	entry, found, err := store.loadHeader(context.Background(), path)
 	if err != nil || !found {
 		t.Fatal(found, err)
 	}
@@ -449,7 +449,7 @@ func TestPreviewHeaderReadDetectsPeerEviction(t *testing.T) {
 	if _, err := peer.Exec(`DELETE FROM preview_session WHERE id=?`, entry.sessionID); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.loadMessages(&entry, false); err != errSessionPreviewSQLiteConflict {
+	if err := store.loadMessages(context.Background(), &entry, false); err != errSessionPreviewSQLiteConflict {
 		t.Fatalf("stale payload accepted: %v", err)
 	}
 	if err := store.loadSeenState(&previewLoadedEntry{sessionPreviewSQLiteEntry: entry}); err != errSessionPreviewSQLiteConflict {
@@ -468,7 +468,7 @@ func TestPreviewQuotaEvictionRetainsProvisionalTail(t *testing.T) {
 	if _, err := store.db.Exec(fmt.Sprintf(`CREATE TRIGGER oversized AFTER INSERT ON preview_session BEGIN UPDATE preview_session SET cached_bytes=%d WHERE id=NEW.id; END`, sessionPreviewSQLiteMaxBytes+1)); err != nil {
 		t.Fatal(err)
 	}
-	_, text, err := readSessionPreviewCacheValueSQLite(resetPath, false)
+	_, text, err := readSessionPreviewCacheValueSQLiteContext(context.Background(), resetPath, false)
 	if err != nil || strings.Count(text, "Codex answer:") != 2 || !strings.Contains(text, "answer 2") {
 		t.Fatalf("eviction lost provisional tail: %q %v", text, err)
 	}

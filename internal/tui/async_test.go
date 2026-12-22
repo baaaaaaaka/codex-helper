@@ -727,7 +727,8 @@ func TestSelectSessionRecentResultsRemainUsable(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := receive(t, finished)
-			if result.err != nil || result.selection == nil || result.selection.SourceThreadID != "A" {
+			wantRecent := mode != "full list replaces recent"
+			if result.err != nil || result.selection == nil || result.selection.SourceThreadID != "A" || result.selection.Recent != wantRecent {
 				t.Fatalf("opened the wrong session: %+v, %v", result.selection, result.err)
 			}
 			receive(t, stopped)

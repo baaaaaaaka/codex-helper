@@ -153,7 +153,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test ./internal/codexhistory -count=1 -run '^Test(SessionSummary|CacheFileIdentity|CacheDeviceID)' -v
+          go test ./internal/codexhistory -count=1 -run '^Test(SessionSummary|ProjectSummaryLoader|FindSessionForOpen|CacheFileIdentity|CacheDeviceID)' -v
           go test ./internal/tui -count=1 -run '^Test(HandleKeyCtrlNStartsDefaultSessionWhileProjectsLoading|SelectSessionCtrlNDuringBlockedInitialLoad)$' -v
           go test ./internal/cli -count=1 -run '^TestLoadHistoryTuiProjects' -v
           go test ./internal/codexhistory -run '^$' -bench '^BenchmarkSessionSummaryLargeTranscript$' -benchtime=100x -count=1 -benchmem

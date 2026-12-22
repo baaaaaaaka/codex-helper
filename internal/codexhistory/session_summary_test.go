@@ -218,9 +218,13 @@ func TestSessionSummaryRecentKeepsCompleteDiscoveryOrder(t *testing.T) {
 	if main == nil || len(main.Subagents) != 1 || main.Subagents[0].SessionID != child || copy == nil || copy.FirstPrompt != "older copy" {
 		t.Fatal("full discovery changed parent association or the duplicate's canonical title")
 	}
-	ordinary, err := DiscoverProjectSummariesWithRecent(ctx, root, func([]Project) {
-		t.Error("warm catalog published a recent snapshot")
+	var warmRecent []Project
+	ordinary, err := DiscoverProjectSummariesWithRecent(ctx, root, func(projects []Project) {
+		warmRecent = projects
 	})
+	if len(warmRecent) == 0 || findSession(collectAllSessions(warmRecent), duplicate) != nil {
+		t.Fatalf("warm recent view did not filter the ambiguous ID: %+v", warmRecent)
+	}
 	if err != nil || !reflect.DeepEqual(full, ordinary) {
 		t.Fatalf("full cold and ordinary warm discovery differ, error: %v", err)
 	}

@@ -87,17 +87,21 @@ func loadHistoryIndexContext(ctx context.Context, root string) (idx historyIndex
 			return historyIndexWithTail(ctx, path, info.Size(), completeOffset, historyIndex{data: cached.index})
 		}
 		key := newFileCacheKey(path, info)
-		if found && canAppendCacheFile(path, info, cached.fileKey, cached.parsedOffset, cached.prefixTailHash, cached.prefixTailSize) {
+		var digest string
+		var appendable bool
+		if found {
+			digest, appendable = sessionAppendDigest(ctx, path, key, cached.fileKey, cached.parsedOffset, completeOffset, cached.prefixTailHash, cached.prefixTailSize)
+		}
+		if appendable {
 			base := historyIndex{data: cached.index}
 			changed, readErr := readHistoryIndexChangesContext(ctx, path, cached.parsedOffset, completeOffset-cached.parsedOffset, base.lookup)
 			if readErr != nil {
 				return idx, readErr
 			}
-			hash, hashSize, valid := sessionPreviewPrefixTailHash(path, completeOffset)
-			if !valid || !unchangedJSONLPath(path, info) {
+			if !unchangedJSONLPath(path, info) {
 				return idx, nil
 			}
-			writeErr := store.appendHistory(ctx, cached, key, completeOffset, hash, hashSize, changed)
+			writeErr := store.appendHistory(ctx, cached, key, completeOffset, digest, completeOffset, changed)
 			if errors.Is(writeErr, errCatalogSQLiteConflict) {
 				continue
 			}
@@ -106,7 +110,7 @@ func loadHistoryIndexContext(ctx context.Context, root string) (idx historyIndex
 			}
 			if writeErr == nil {
 				cached.index.merge(changed)
-				store.rememberHistory(cached, true, false, key, completeOffset, hash, hashSize, cached.index)
+				store.rememberHistory(cached, true, false, key, completeOffset, digest, completeOffset, cached.index)
 			} else {
 				// Keep an uncommitted result request-local, without modifying the shared map.
 				base.tail = changed
@@ -118,12 +122,17 @@ func loadHistoryIndexContext(ctx context.Context, root string) (idx historyIndex
 			return idx, readErr
 		}
 		cached.path = filepath.Clean(path)
-		hash, hashSize, valid := sessionPreviewPrefixTailHash(path, completeOffset)
-		if !valid || !unchangedJSONLPath(path, info) {
+		if digest == "" && completeOffset > 0 {
+			digest, err = sessionPrefixDigest(ctx, path, completeOffset)
+			if err != nil {
+				return idx, err
+			}
+		}
+		if !unchangedJSONLPath(path, info) {
 			return idx, nil
 		}
 		data := &historyIndexData{sessions: sessions}
-		writeErr := store.replaceHistory(ctx, cached, found, key, completeOffset, hash, hashSize, data)
+		writeErr := store.replaceHistory(ctx, cached, found, key, completeOffset, digest, completeOffset, data)
 		if errors.Is(writeErr, errCatalogSQLiteConflict) {
 			continue
 		}

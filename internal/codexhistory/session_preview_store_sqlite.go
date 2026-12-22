@@ -1,6 +1,7 @@
 package codexhistory
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -95,28 +96,59 @@ var sessionPreviewSQLiteState struct {
 
 // Fixed lock stripes bound synchronization state. File I/O never holds the
 // global cache-map lock; concurrent readers of the same source serialize.
-var sessionPreviewReadLocks [64]sync.Mutex
+var sessionPreviewReadLocks = func() [64]chan struct{} {
+	var locks [64]chan struct{}
+	for i := range locks {
+		locks[i] = make(chan struct{}, 1)
+	}
+	return locks
+}()
 
-func readSessionPreviewCacheValueSQLite(filePath string, wantMessages bool) ([]Message, string, error) {
+func readSessionPreviewCacheValueSQLiteContext(ctx context.Context, filePath string, wantMessages bool) ([]Message, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	var stripe uint64
 	for _, c := range filePath {
 		stripe = stripe*33 + uint64(c)
 	}
-	lock := &sessionPreviewReadLocks[stripe%uint64(len(sessionPreviewReadLocks))]
-	lock.Lock()
-	defer lock.Unlock()
+	lock := sessionPreviewReadLocks[stripe%uint64(len(sessionPreviewReadLocks))]
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return nil, "", err
+	}
+	cacheDir, err := cacheV2ScopeDirForSource(filePath)
+	if err != nil {
+		return nil, "", err
+	}
+	key := newFileCacheKey(filePath, info)
+	if messages, text, ok := loadSessionPreviewSQLiteMemory(filepath.Join(cacheDir, cacheV2PreviewFile), filePath, key, wantMessages); ok {
+		return messages, text, nil
+	}
 	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, "", err
 	}
 	defer f.Close()
-	info, err := f.Stat()
+	opened, err := f.Stat()
 	if err != nil {
 		return nil, "", err
 	}
-	completeOffset, complete := sessionPreviewCompleteOffsetFrom(f, info)
+	if !os.SameFile(info, opened) || !matchesFileCacheKey(newFileCacheKey(filePath, opened), key) {
+		return nil, "", errors.New("session changed before preview read")
+	}
+	completeOffset, complete := sessionPreviewCompleteOffsetContext(ctx, f, info)
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	if completeOffset == 0 && info.Size() > 0 {
-		return readSessionPreviewUncached(filePath)
+		return readSessionPreviewUncached(ctx, filePath)
 	}
 	if !complete {
 		return nil, "", errors.New("cannot locate complete session boundary")
@@ -125,32 +157,37 @@ func readSessionPreviewCacheValueSQLite(filePath string, wantMessages bool) ([]M
 	if err != nil {
 		return nil, "", err
 	}
-	if messages, text, ok := loadSessionPreviewSQLiteMemory(store.path, filePath, info, wantMessages); ok {
-		return messages, text, nil
-	}
-	key := newFileCacheKey(filePath, info)
+
 	for attempt := 0; attempt < 3; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
 		entry, ok := loadSessionPreviewSQLiteAppendBase(store.path, filePath)
 		memoryBase := ok
 		if !ok {
-			entry, ok, err = store.loadHeader(filePath)
+			entry, ok, err = store.loadHeader(ctx, filePath)
 			if err != nil {
 				return nil, "", err
 			}
 		}
+		admitted := true
 		valid := ok && entry.filterVersion == sessionPreviewFilterVersion
-		exact := valid && matchesFileInfo(filePath, info, entry.fileKey)
-		appendable := valid && !exact && completeOffset >= entry.offset && canAppendCacheFileFrom(f, filePath, info, entry.fileKey, entry.offset, entry.prefixTailHash, entry.prefixTailSize)
+		exact := valid && matchesFileCacheKey(key, entry.fileKey)
+		var digest string
+		var appendable bool
+		if valid && !exact {
+			digest, appendable = sessionAppendDigestFrom(ctx, f, key, entry.fileKey, entry.offset, completeOffset, entry.prefixTailHash, entry.prefixTailSize)
+		}
 		if exact || appendable {
 			if memoryBase && wantMessages && !entry.messagesLoaded {
-				if err = store.promoteMessages(filePath, &entry); errors.Is(err, errSessionPreviewSQLiteConflict) {
+				if err = store.promoteMessages(ctx, filePath, &entry); errors.Is(err, errSessionPreviewSQLiteConflict) {
 					continue
 				} else if err != nil {
 					return nil, "", err
 				}
 			}
 			if !memoryBase {
-				if err = store.loadMessages(&entry, wantMessages); errors.Is(err, errSessionPreviewSQLiteConflict) {
+				if err = store.loadMessages(ctx, &entry, wantMessages); errors.Is(err, errSessionPreviewSQLiteConflict) {
 					continue
 				} else if err != nil {
 					return nil, "", err
@@ -160,7 +197,7 @@ func readSessionPreviewCacheValueSQLite(filePath string, wantMessages bool) ([]M
 				}
 			}
 			if appendable {
-				tail, delta, readErr := store.readAppendCandidates(f, entry, entry.offset, completeOffset-entry.offset)
+				tail, delta, readErr := store.readAppendCandidates(ctx, f, entry, entry.offset, completeOffset-entry.offset)
 				if errors.Is(readErr, errSessionPreviewSQLiteConflict) {
 					continue
 				}
@@ -179,19 +216,16 @@ func readSessionPreviewCacheValueSQLite(filePath string, wantMessages bool) ([]M
 					entry.dirtySince = sessionPreviewNow()
 				}
 				entry.offset = completeOffset
-				hash, size, hashOK := sessionPreviewPrefixTailHashFrom(f, completeOffset)
-				if !hashOK {
-					invalidateSessionPreviewSQLiteMemory(store.path, filePath)
-					return nil, "", errors.New("cannot verify session prefix")
-				}
-				entry.prefixTailHash, entry.prefixTailSize = hash, size
+				entry.prefixTailHash, entry.prefixTailSize = digest, completeOffset
 				if err := unchangedJSONLSource(f, filePath, info); err != nil {
 					return nil, "", err
 				}
-				if shouldFlushSessionPreviewEntry(entry) {
+				deltaBytes := previewDeltaBytes(entry.pendingMessages, entry.pendingDelta)
+				admitted = entry.cachedBytes+deltaBytes <= sessionPreviewSQLiteMaxBytes
+				if admitted && shouldFlushSessionPreviewEntry(entry) {
 					expected := entry
 					expected.offset, expected.nextOrdinal = entry.committedOffset, entry.committedOrdinal
-					err = store.append(expected, key, completeOffset, hash, size, entry.pendingMessages, entry.pendingDelta)
+					err = store.append(ctx, expected, key, completeOffset, digest, completeOffset, entry.pendingMessages, entry.pendingDelta)
 					if errors.Is(err, errSessionPreviewSQLiteConflict) {
 						invalidateSessionPreviewSQLiteMemory(store.path, filePath)
 						continue
@@ -200,6 +234,7 @@ func readSessionPreviewCacheValueSQLite(filePath string, wantMessages bool) ([]M
 						invalidateSessionPreviewSQLiteMemory(store.path, filePath)
 						return nil, "", err
 					}
+					entry.cachedBytes += deltaBytes
 					entry.committedOffset = completeOffset
 					entry.committedOrdinal += int64(len(entry.pendingMessages))
 					entry.nextOrdinal = entry.committedOrdinal
@@ -210,22 +245,27 @@ func readSessionPreviewCacheValueSQLite(filePath string, wantMessages bool) ([]M
 			}
 		} else {
 			seen := newMessageSeenState()
-			messages, readErr := readSessionMessagesWindowFrom(f, 0, completeOffset, 0, projectPreviewMessage, seen)
+			messages, readErr := readSessionMessagesWindowFrom(ctx, f, 0, completeOffset, 0, projectPreviewMessage, seen)
 			if readErr != nil {
 				return nil, "", readErr
 			}
-			hash, size, hashOK := sessionPreviewPrefixTailHashFrom(f, completeOffset)
-			if !hashOK {
-				return nil, "", errors.New("cannot verify session prefix")
+			if digest == "" && completeOffset > 0 {
+				_, digest, err = sessionPrefixDigests(ctx, f, 0, completeOffset)
+				if err != nil {
+					return nil, "", err
+				}
 			}
 			if err := unchangedJSONLSource(f, filePath, info); err != nil {
 				return nil, "", err
+			}
+			if previewPayloadBytes(messages, seen) > sessionPreviewSQLiteMaxBytes {
+				return previewWithTail(ctx, f, completeOffset, info.Size(), messages, seen, wantMessages)
 			}
 			nextGeneration := int64(1)
 			if ok {
 				nextGeneration = entry.generation + 1
 			}
-			err = store.replace(entry, ok, filePath, key, completeOffset, hash, size, messages, seen)
+			err = store.replace(ctx, entry, ok, filePath, key, completeOffset, digest, completeOffset, messages, seen)
 			if errors.Is(err, errSessionPreviewSQLiteConflict) {
 				invalidateSessionPreviewSQLiteMemory(store.path, filePath)
 				continue
@@ -233,19 +273,13 @@ func readSessionPreviewCacheValueSQLite(filePath string, wantMessages bool) ([]M
 			if err != nil {
 				return nil, "", err
 			}
-			entry, ok, err = store.loadHeader(filePath)
+			entry, ok, err = store.loadHeader(ctx, filePath)
 			if err != nil {
 				return nil, "", err
 			}
 			if !ok {
 				// Quota eviction must still expose a valid newline-less tail.
-				overlay := newMessageSeenState()
-				overlay.parent = seen
-				tail, err := readSessionMessagesWindowFrom(f, completeOffset, info.Size()-completeOffset, 0, projectPreviewMessage, overlay)
-				if err != nil {
-					return nil, "", err
-				}
-				return sessionPreviewResult(append(messages, tail...), "", wantMessages)
+				return previewWithTail(ctx, f, completeOffset, info.Size(), messages, seen, wantMessages)
 			}
 			if entry.generation != nextGeneration || entry.offset != completeOffset || entry.fileKey != key {
 				continue
@@ -261,7 +295,7 @@ func readSessionPreviewCacheValueSQLite(filePath string, wantMessages bool) ([]M
 		// the durable cursor or mutates the canonical dedupe state.
 		entry.fileKey = key
 		if completeOffset < info.Size() {
-			provisional, _, readErr := store.readAppendCandidates(f, entry, completeOffset, info.Size()-completeOffset)
+			provisional, _, readErr := store.readAppendCandidates(ctx, f, entry, completeOffset, info.Size()-completeOffset)
 			if errors.Is(readErr, errSessionPreviewSQLiteConflict) {
 				continue
 			}
@@ -272,13 +306,28 @@ func readSessionPreviewCacheValueSQLite(filePath string, wantMessages bool) ([]M
 			// as an exact hit on the next read.
 			invalidateSessionPreviewSQLiteMemory(store.path, filePath)
 			entry.fileKey.Size = completeOffset
-			storeSessionPreviewSQLiteMemory(store.path, filePath, entry.fileKey, entry.messages, entry.text, entry.messagesLoaded, &entry)
+			if admitted {
+				storeSessionPreviewSQLiteMemory(store.path, filePath, entry.fileKey, entry.messages, entry.text, entry.messagesLoaded, &entry)
+			}
 			messages := append(append([]Message(nil), entry.messages...), provisional...)
 			return sessionPreviewResult(messages, appendPreviewText(entry.text, FormatPreviewMessages(provisional, 0)), wantMessages)
+		}
+		if !admitted {
+			return sessionPreviewResult(entry.messages, entry.text, wantMessages)
 		}
 		return rememberSessionPreviewSQLiteResult(store.path, filePath, key, entry.messages, entry.text, wantMessages, &entry)
 	}
 	return nil, "", errSessionPreviewSQLiteConflict
+}
+
+func previewWithTail(ctx context.Context, f *os.File, complete, size int64, messages []Message, seen *messageSeenState, wantMessages bool) ([]Message, string, error) {
+	overlay := newMessageSeenState()
+	overlay.parent = seen
+	tail, err := readSessionMessagesWindowFrom(ctx, f, complete, size-complete, 0, projectPreviewMessage, overlay)
+	if err != nil {
+		return nil, "", err
+	}
+	return sessionPreviewResult(append(messages, tail...), "", wantMessages)
 }
 
 func shouldFlushSessionPreviewEntry(entry sessionPreviewSQLiteEntry) bool {
@@ -320,17 +369,25 @@ func sessionPreviewSQLiteMemoryKey(storePath string, filePath string) string {
 	return filepath.Clean(storePath) + "\x00" + filepath.Clean(filePath)
 }
 
-func loadSessionPreviewSQLiteMemory(storePath string, filePath string, info os.FileInfo, wantMessages bool) ([]Message, string, bool) {
+func loadSessionPreviewSQLiteMemory(storePath string, filePath string, source fileCacheKey, wantMessages bool) ([]Message, string, bool) {
 	key := sessionPreviewSQLiteMemoryKey(storePath, filePath)
 	sessionPreviewSQLiteState.mu.Lock()
-	defer sessionPreviewSQLiteState.mu.Unlock()
 	entry, ok := sessionPreviewSQLiteState.memory[key]
-	if !ok || (wantMessages && !entry.hasMessages) || !matchesFileInfo(filePath, info, entry.fileKey) {
+	if !ok || (wantMessages && !entry.hasMessages) || !matchesFileCacheKey(source, entry.fileKey) {
+		sessionPreviewSQLiteState.mu.Unlock()
 		return nil, "", false
 	}
+	dbInfo := sessionPreviewSQLiteState.dbInfo
 	sessionPreviewSQLiteState.memoryTick++
 	entry.lastAccess = sessionPreviewSQLiteState.memoryTick
 	sessionPreviewSQLiteState.memory[key] = entry
+	sessionPreviewSQLiteState.mu.Unlock()
+
+	// A peer can replace the entire cache while this process retains a handle.
+	info, err := os.Stat(storePath)
+	if err != nil || dbInfo == nil || !os.SameFile(info, dbInfo) {
+		return nil, "", false
+	}
 	if wantMessages {
 		return append([]Message(nil), entry.messages...), entry.text, true
 	}
@@ -719,11 +776,11 @@ func quarantineSessionPreviewSQLite(path string) error {
 	return nil
 }
 
-func (store *sessionPreviewSQLiteStore) loadHeader(path string) (sessionPreviewSQLiteEntry, bool, error) {
+func (store *sessionPreviewSQLiteStore) loadHeader(ctx context.Context, path string) (sessionPreviewSQLiteEntry, bool, error) {
 	var entry sessionPreviewSQLiteEntry
 	var hasFileID, hasCtime int
 	var dev, ino string
-	err := store.db.QueryRow(`SELECT
+	err := store.db.QueryRowContext(ctx, `SELECT
 		id, generation, filter_version, parsed_offset, prefix_tail_hash, prefix_tail_size,
 		source_size, source_mtime_ns, source_mode, has_file_id, source_dev, source_ino,
 		has_ctime, source_ctime_ns, next_ordinal, cached_bytes
@@ -761,12 +818,12 @@ func (store *sessionPreviewSQLiteStore) loadHeader(path string) (sessionPreviewS
 	return entry, true, nil
 }
 
-func (store *sessionPreviewSQLiteStore) loadMessages(entry *sessionPreviewSQLiteEntry, wantMessages bool) error {
+func (store *sessionPreviewSQLiteStore) loadMessages(ctx context.Context, entry *sessionPreviewSQLiteEntry, wantMessages bool) error {
 	if entry == nil {
 		return errors.New("nil session preview sqlite entry")
 	}
 	if !wantMessages {
-		rows, err := store.db.Query(`SELECT role, content
+		rows, err := store.db.QueryContext(ctx, `SELECT role, content
 			FROM preview_message WHERE session_id = ? AND generation = ? ORDER BY ordinal`, entry.sessionID, entry.generation)
 		if err != nil {
 			return err
@@ -799,12 +856,12 @@ func (store *sessionPreviewSQLiteStore) loadMessages(entry *sessionPreviewSQLite
 			return err
 		}
 		entry.text = strings.TrimSpace(builder.String())
-		return store.checkRevision(*entry)
+		return store.checkRevision(ctx, *entry)
 	}
 
 	entry.messagesLoaded = true
 	entry.messages = nil
-	rows, err := store.db.Query(`SELECT role, content, timestamp_ns, source_id
+	rows, err := store.db.QueryContext(ctx, `SELECT role, content, timestamp_ns, source_id
 		FROM preview_message WHERE session_id = ? AND generation = ? ORDER BY ordinal`, entry.sessionID, entry.generation)
 	if err != nil {
 		return err
@@ -825,20 +882,20 @@ func (store *sessionPreviewSQLiteStore) loadMessages(entry *sessionPreviewSQLite
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	return store.checkRevision(*entry)
+	return store.checkRevision(ctx, *entry)
 }
 
 // Rehydrate committed messages and attach the already parsed pending tail.
 // A view-mode change must not parse the same uncommitted JSONL records again.
-func (store *sessionPreviewSQLiteStore) promoteMessages(path string, entry *sessionPreviewSQLiteEntry) error {
-	committed, found, err := store.loadHeader(path)
+func (store *sessionPreviewSQLiteStore) promoteMessages(ctx context.Context, path string, entry *sessionPreviewSQLiteEntry) error {
+	committed, found, err := store.loadHeader(ctx, path)
 	if err != nil {
 		return err
 	}
 	if !found || committed.sessionID != entry.sessionID || committed.generation != entry.generation || committed.offset != entry.committedOffset || committed.nextOrdinal != entry.committedOrdinal {
 		return errSessionPreviewSQLiteConflict
 	}
-	if err := store.loadMessages(&committed, true); err != nil {
+	if err := store.loadMessages(ctx, &committed, true); err != nil {
 		return err
 	}
 	entry.messages = append(committed.messages, entry.pendingMessages...)
@@ -848,7 +905,7 @@ func (store *sessionPreviewSQLiteStore) promoteMessages(path string, entry *sess
 
 // Header-first reads span separate SQL statements. A peer may replace or evict
 // rows between them, so never publish a mixed header/payload snapshot.
-func (store *sessionPreviewSQLiteStore) checkRevision(entry sessionPreviewSQLiteEntry) error {
+func (store *sessionPreviewSQLiteStore) checkRevision(ctx context.Context, entry sessionPreviewSQLiteEntry) error {
 	return checkPreviewRevision(store.db, entry)
 }
 func checkPreviewRevision(db interface{ QueryRow(string, ...any) *sql.Row }, entry sessionPreviewSQLiteEntry) error {
@@ -864,6 +921,7 @@ func checkPreviewRevision(db interface{ QueryRow(string, ...any) *sql.Row }, ent
 }
 
 func (store *sessionPreviewSQLiteStore) replace(
+	ctx context.Context,
 	expected sessionPreviewSQLiteEntry,
 	expectedFound bool,
 	path string,
@@ -874,7 +932,7 @@ func (store *sessionPreviewSQLiteStore) replace(
 	messages []Message,
 	seen *messageSeenState,
 ) error {
-	tx, err := store.db.Begin()
+	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -941,6 +999,7 @@ func (store *sessionPreviewSQLiteStore) replace(
 }
 
 func (store *sessionPreviewSQLiteStore) append(
+	ctx context.Context,
 	entry sessionPreviewSQLiteEntry,
 	key fileCacheKey,
 	offset int64,
@@ -949,7 +1008,7 @@ func (store *sessionPreviewSQLiteStore) append(
 	messages []Message,
 	seenDelta sessionPreviewSeenDelta,
 ) error {
-	tx, err := store.db.Begin()
+	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

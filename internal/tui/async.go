@@ -117,7 +117,8 @@ type layoutResult struct {
 type refreshJob struct{ preserve bool }
 type refreshResult struct {
 	projectLoadEvent
-	preserve bool
+	preserve  bool
+	unchanged bool
 }
 type uiWorkers struct {
 	screen      tcell.Screen
@@ -135,11 +136,15 @@ func newUIWorkers(ctx context.Context, done <-chan struct{}, screen tcell.Screen
 	return &uiWorkers{
 		screen: screen,
 		read: newLatestWorker(ctx, wake, func(ctx context.Context, j previewReadJob) previewEvent {
-			text, err := codexhistory.ReadSessionPreviewText(j.meta.path, j.meta.maxMessages, 0)
+			text, err := codexhistory.ReadSessionPreviewTextContext(ctx, j.meta.path, j.meta.maxMessages, 0)
 			return previewEvent{cacheKey: j.key, meta: j.meta, text: text, err: err}
 		}),
 		layout: newLatestWorker(ctx, wake, prepareLayout),
 		refresh: newLatestWorker(ctx, wake, func(ctx context.Context, j refreshJob) refreshResult {
+			if j.preserve && opts.LoadChangedProjects != nil {
+				projects, changed, err := opts.LoadChangedProjects(ctx)
+				return refreshResult{projectLoadEvent: projectLoadEvent{projects: projects, err: err}, preserve: true, unchanged: !changed}
+			}
 			projects, err := opts.LoadProjects(ctx)
 			return refreshResult{projectLoadEvent: projectLoadEvent{projects: projects, err: err}, preserve: j.preserve}
 		}),
@@ -201,10 +206,14 @@ func (s *uiState) applyWorkerResults() {
 		w.refreshBusy = false
 		if ev.err != nil {
 			s.loadError = ev.err
+		} else if ev.unchanged {
+			s.loadError = nil
 		} else {
 			s.loadError = nil
 			s.projects = ev.projects
+			s.projectsRecent = false
 			s.projectRevision++
+			s.previewInspected = false
 			if ev.preserve {
 				// Capture at application, not request: navigation continues during loading.
 				s.pendingSelection = s.currentSelection
@@ -228,6 +237,7 @@ func (s *uiState) selectPreviewRead(key string) {
 	}
 	s.workers.read.cancel()
 	s.workers.readKey = key
+	s.previewInspected = false
 	// Cancelled pending jobs must not leave permanent "Loading" markers.
 	clear(s.previewLoading)
 	clear(s.previewError)

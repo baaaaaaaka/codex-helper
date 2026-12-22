@@ -48,7 +48,12 @@ func readSessionFileMetaCachedContext(ctx context.Context, filePath string) (ses
 	}
 	meta := sessionFileMeta{}
 	startOffset := int64(0)
-	appendable := found && !cached.isSummary && canAppendCacheFile(filePath, info, cached.fileKey, cached.parsedOffset, cached.prefixTailHash, cached.prefixTailSize)
+	key := newFileCacheKey(filePath, info)
+	var digest string
+	var appendable bool
+	if found && !cached.isSummary {
+		digest, appendable = sessionAppendDigest(ctx, filePath, key, cached.fileKey, cached.parsedOffset, completeOffset, cached.prefixTailHash, cached.prefixTailSize)
+	}
 	if appendable {
 		meta = cached.meta
 		startOffset = cached.parsedOffset
@@ -64,11 +69,16 @@ func readSessionFileMetaCachedContext(ctx context.Context, filePath string) (ses
 	}
 	// An incomplete final line never advances or repeatedly rewrites the prefix.
 	if !appendable || completeOffset > cached.parsedOffset {
-		hash, hashSize, ok := sessionPreviewPrefixTailHash(filePath, completeOffset)
-		if !ok {
-			return meta, errors.New("cannot verify metadata prefix")
+		if digest == "" && completeOffset > 0 {
+			digest, err = sessionPrefixDigest(ctx, filePath, completeOffset)
+			if err != nil {
+				return meta, err
+			}
+			if !unchangedJSONLPath(filePath, info) {
+				return sessionFileMeta{}, errors.New("metadata source changed during verification")
+			}
 		}
-		entry := catalogSessionMetaEntry{path: filePath, fileKey: newFileCacheKey(filePath, info), parsedOffset: completeOffset, prefixTailHash: hash, prefixTailSize: hashSize, meta: meta}
+		entry := catalogSessionMetaEntry{path: filePath, fileKey: key, parsedOffset: completeOffset, prefixTailHash: digest, prefixTailSize: completeOffset, meta: meta}
 		if !stageCatalogSessionMeta(ctx, entry) {
 			if err := writeCatalogSessionMeta(ctx, entry); isContextError(err) {
 				return meta, err

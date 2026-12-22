@@ -17,12 +17,25 @@ Automatic refresh ticks coalesce; an explicit refresh supersedes a pending one.
 The event loop also checks cancellation directly, so a full notification queue
 cannot strand it after the last queued input event.
 
-The preview reader currently has no context parameter. An active read can finish
-after cancellation, but its result is rejected and its worker starts no further
-reads after exit. This bounds concurrency, not the duration of slow filesystem or
-SQLite operations. Cancellation does not roll back already started cache writes.
-Wrapping checks cancellation between lines and during long lines; search checks
-between wrapped lines.
+Preview metadata is inspected on selection changes and refresh events. Reads check
+cancellation between source chunks and use cancellable SQLite queries and
+transactions. Filesystem operations already in progress can still finish before
+the worker observes cancellation. Wrapping checks cancellation between lines and
+during long lines. Search checks between wrapped lines.
+
+The history loader publishes a bounded recent list while the complete scan runs.
+A window keeps its last complete snapshot and reuses summaries for unchanged
+files. On Linux, directory notifications identify which sources to check.
+Topology changes and periodic reconciliation use a full scan. Other platforms
+reconcile on the configured refresh interval. The selector retains its revision
+when sources are unchanged.
+
+An exact preview memory hit reads no transcript bytes. A growing transcript can
+reuse its parsed checkpoint after one streaming verification of the complete
+prefix. Only new records need JSON parsing. The same verification applies to
+exact session metadata and the two history indexes. Previously cached sparse
+digests remain valid for exact hits. On growth, those rows are rebuilt once if
+the old digest covered only part of the prefix.
 
 Complete preview contents, Unicode wrapping and case-insensitive search remain
 available. A new selection/layout can show `Preparing preview...` while its
@@ -37,7 +50,8 @@ Wrapped history uses the existing six-entry/24 MiB cache; an oversized current
 layout is usable but not admitted to that cache. These are retention budgets,
 not total RSS caps: running/pending work, search results, current oversized
 layouts, the history package's caches, and temporary allocations also contribute
-to peak memory. No persisted cache schema or flush policy changes are included.
+to peak memory. The persistent preview cache checks per-session size before
+starting an insert or append transaction.
 
 ## Validation
 
@@ -50,6 +64,20 @@ retained scroll, and cache accounting/eviction. CI's existing Linux race job als
 runs the TUI package. Release runtime preflight also selects the new worker/state
 tests on Linux, macOS and Windows. Local cross-compilation checks compile only;
 they are not real terminal tests.
+
+The history cache worktree based on `3f4366ac` was tested on WSL Linux
+with `go test -race -count=1 ./internal/codexhistory ./internal/tui`, the
+history and TUI CLI tests, and `scripts/ci/session_preview_sqlite_io_smoke.sh`.
+The new tests exercise bounded early results, cancellation after a committed
+batch, checkpoint retention, file notifications, middle edits followed by
+append, and preview cancellation. The changed warm-start expectation requires a
+bounded recent result, while the complete result still matches ordinary
+discovery. On a synthetic 10,000-session fixture, a two-CPU benchmark measured
+0.47 ms and zero allocations for an idle notification check and 35.8 ms for a
+full reconciliation. A 23.7 MB append reads the old prefix once to verify it,
+then parses the new records. Exact preview memory hits read zero source bytes.
+Windows amd64 and macOS arm64 were cross-compiled on Linux. Native Windows and
+macOS behavior, and timing after a real Btrfs reboot, require native validation.
 
 Useful commands (use validated scratch directories for `TMPDIR` and `GOCACHE`):
 

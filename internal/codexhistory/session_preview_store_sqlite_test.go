@@ -249,9 +249,13 @@ func TestSessionPreviewSQLiteCompareAndAppendRejectsStaleWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	delta := diffMessageSeenState(seenBefore, entryOne.seen)
-	hash, hashSize, _ := sessionPreviewPrefixTailHash(path, completeOffset)
+	hash, err := sessionPrefixDigest(context.Background(), path, completeOffset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hashSize := completeOffset
 	key := newFileCacheKey(path, info)
-	if err := storeOne.append(entryOne.sessionPreviewSQLiteEntry, key, completeOffset, hash, hashSize, tail, delta); err != nil {
+	if err := storeOne.append(context.Background(), entryOne.sessionPreviewSQLiteEntry, key, completeOffset, hash, hashSize, tail, delta); err != nil {
 		t.Fatalf("writer one append: %v", err)
 	}
 	text, err := ReadSessionPreviewText(path, 0, 0)
@@ -266,7 +270,7 @@ func TestSessionPreviewSQLiteCompareAndAppendRejectsStaleWriter(t *testing.T) {
 		t.Fatalf("stale writer retained obsolete memory: ok=%v entry=%#v", memoryOK, memory)
 	}
 	resetSessionPreviewSQLiteWriteCounters(t, storeTwo)
-	if err := storeTwo.append(entryTwo.sessionPreviewSQLiteEntry, key, completeOffset, hash, hashSize, tail, delta); !errors.Is(err, errSessionPreviewSQLiteConflict) {
+	if err := storeTwo.append(context.Background(), entryTwo.sessionPreviewSQLiteEntry, key, completeOffset, hash, hashSize, tail, delta); !errors.Is(err, errSessionPreviewSQLiteConflict) {
 		t.Fatalf("writer two error = %v, want conflict", err)
 	}
 	assertSessionPreviewSQLiteWritePages(t, storeTwo, 0)
@@ -308,13 +312,17 @@ func TestSessionPreviewSQLiteColdReplaceRejectsSecondWriterWithoutWriting(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash, hashSize, _ := sessionPreviewPrefixTailHash(path, info.Size())
+	hash, err := sessionPrefixDigest(context.Background(), path, info.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hashSize := info.Size()
 	key := newFileCacheKey(path, info)
-	if err := storeOne.replace(sessionPreviewSQLiteEntry{}, false, path, key, info.Size(), hash, hashSize, messages, seen); err != nil {
+	if err := storeOne.replace(context.Background(), sessionPreviewSQLiteEntry{}, false, path, key, info.Size(), hash, hashSize, messages, seen); err != nil {
 		t.Fatal(err)
 	}
 	resetSessionPreviewSQLiteWriteCounters(t, storeTwo)
-	if err := storeTwo.replace(sessionPreviewSQLiteEntry{}, false, path, key, info.Size(), hash, hashSize, messages, seen); !errors.Is(err, errSessionPreviewSQLiteConflict) {
+	if err := storeTwo.replace(context.Background(), sessionPreviewSQLiteEntry{}, false, path, key, info.Size(), hash, hashSize, messages, seen); !errors.Is(err, errSessionPreviewSQLiteConflict) {
 		t.Fatalf("second cold writer error = %v, want conflict", err)
 	}
 	assertSessionPreviewSQLiteWritePages(t, storeTwo, 0)
@@ -1260,6 +1268,7 @@ func TestSessionPreviewSQLiteSyscallProbe(t *testing.T) {
 	}
 	resetSessionPreviewSQLiteWriteCounters(t, store)
 
+	_, _ = fmt.Fprintln(os.Stderr, "CXP_PREVIEW_IO_PREFIX_BYTES", len(line))
 	probeMarker := func(name string) { _, _ = fmt.Fprintln(os.Stderr, "CXP_PREVIEW_IO_PHASE", name) }
 	probeMarker("exact-hit-begin")
 	for index := 0; index < 100; index++ {
@@ -1622,5 +1631,78 @@ func TestSessionPreviewSQLiteSameSizeMiddleRewrite(t *testing.T) {
 	after, err := ReadSessionPreviewText(path, 0, 0)
 	if err != nil || after == before || strings.Count(after, "b") != 1 {
 		t.Fatalf("preview returned stale middle: changed=%v err=%v", after != before, err)
+	}
+}
+
+func TestSessionPreviewSQLiteMiddleRewriteThenAppend(t *testing.T) {
+	payload := strings.Repeat("a", 256*1024)
+	path, store := newSessionPreviewCachedFile(t, `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"`+payload+`"}]}}`+"\n")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt([]byte("edited"), info.Size()/2)
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("rewrite: %v %v", err, closeErr)
+	}
+	appendPreviewLine(t, path, previewRecord(1))
+	text, err := ReadSessionPreviewText(path, 0, 0)
+	if err != nil || !strings.Contains(text, "edited") || strings.Count(text, "Codex answer:") != 2 {
+		t.Fatalf("returned stale prefix: edited=%v messages=%d err=%v", strings.Contains(text, "edited"), strings.Count(text, "Codex answer:"), err)
+	}
+	entry, found, err := store.loadHeader(context.Background(), path)
+	if err != nil || !found || entry.generation != 2 || entry.prefixTailSize != entry.offset {
+		t.Fatalf("expected a verified replacement: generation=%d found=%v err=%v", entry.generation, found, err)
+	}
+}
+
+func TestSessionPreviewSQLiteSkipsOversizeAppendBeforeWriting(t *testing.T) {
+	forceImmediateSessionPreviewFlush(t)
+	path, store := newSessionPreviewCachedFile(t, previewRecord(0)+"\n")
+	if _, err := store.db.Exec("UPDATE preview_session SET cached_bytes = ?", sessionPreviewSQLiteMaxBytes); err != nil {
+		t.Fatal(err)
+	}
+	invalidateSessionPreviewSQLiteMemory(store.path, path)
+	resetSessionPreviewSQLiteWriteCounters(t, store)
+	appendPreviewLine(t, path, previewRecord(1))
+	text, err := ReadSessionPreviewText(path, 0, 0)
+	if err != nil || strings.Count(text, "Codex answer:") != 2 {
+		t.Fatalf("preview=%q err=%v", text, err)
+	}
+	if writes := sessionPreviewSQLiteWritePages(t, store, false); writes != 0 {
+		t.Fatalf("over-quota append wrote %d pages", writes)
+	}
+}
+
+func TestSessionPreviewSQLiteCancellationKeepsDurableCheckpoint(t *testing.T) {
+	lockCodexHistoryTestHooks(t)
+	forceImmediateSessionPreviewFlush(t)
+	path, store := newSessionPreviewCachedFile(t, previewRecord(0)+"\n")
+	entry, _, err := store.loadHeader(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendPreviewLine(t, path, previewRecord(1))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hook := sessionMessagesWindowReadHook
+	t.Cleanup(func() { sessionMessagesWindowReadHook = hook })
+	sessionMessagesWindowReadHook = func(int64, int64) { cancel() }
+	if _, err := ReadSessionPreviewTextContext(ctx, path, 0, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	after, _, err := store.loadHeader(context.Background(), path)
+	if err != nil || after.offset != entry.offset {
+		t.Fatalf("canceled preview advanced from %d to %d: %v", entry.offset, after.offset, err)
+	}
+	sessionMessagesWindowReadHook = hook
+	text, err := ReadSessionPreviewText(path, 0, 0)
+	if err != nil || strings.Count(text, "Codex answer:") != 2 {
+		t.Fatalf("retry preview=%q err=%v", text, err)
 	}
 }

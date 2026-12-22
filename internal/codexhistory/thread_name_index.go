@@ -220,7 +220,12 @@ func loadPersistentThreadNames(ctx context.Context, path string, info os.FileInf
 			return withTail(data, complete)
 		}
 		start := int64(0)
-		appendable := found && canAppendCacheFile(path, info, header.fileKey, header.parsedOffset, header.prefixTailHash, header.prefixTailSize)
+		key := newFileCacheKey(path, info)
+		var digest string
+		var appendable bool
+		if found {
+			digest, appendable = sessionAppendDigest(ctx, path, key, header.fileKey, header.parsedOffset, complete, header.prefixTailHash, header.prefixTailSize)
+		}
 		if appendable {
 			start = header.parsedOffset
 		} else {
@@ -234,11 +239,16 @@ func loadPersistentThreadNames(ctx context.Context, path string, info os.FileInf
 		if err != nil {
 			return threadNameIndex{}, err
 		}
-		hash, size, valid := sessionPreviewPrefixTailHash(path, complete)
-		if !valid || !unchangedJSONLPath(path, info) {
+		if digest == "" && complete > 0 {
+			digest, err = sessionPrefixDigest(ctx, path, complete)
+			if err != nil {
+				return threadNameIndex{}, err
+			}
+		}
+		if !unchangedJSONLPath(path, info) {
 			return fallback()
 		}
-		err = store.writeIndex(ctx, header, found, !appendable, newFileCacheKey(path, info), complete, hash, size, func(tx *sql.Tx) error {
+		err = store.writeIndex(ctx, header, found, !appendable, key, complete, digest, complete, func(tx *sql.Tx) error {
 			if !appendable {
 				if _, err := tx.ExecContext(ctx, `DELETE FROM thread_name WHERE source_path=?`, path); err != nil {
 					return err
@@ -267,8 +277,8 @@ func loadPersistentThreadNames(ctx context.Context, path string, info os.FileInf
 		} else if !appendable {
 			header.generation++
 		}
-		header.path, header.fileKey, header.parsedOffset = path, newFileCacheKey(path, info), complete
-		header.prefixTailHash, header.prefixTailSize = hash, size
+		header.path, header.fileKey, header.parsedOffset = path, key, complete
+		header.prefixTailHash, header.prefixTailSize = digest, complete
 		cached.header = header
 		return withTail(data, complete)
 	}

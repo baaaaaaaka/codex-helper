@@ -1,6 +1,7 @@
 package codexhistory
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,9 +36,9 @@ func TestCacheFileIdentityRejectsSameSizeMiddleRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := newFileCacheKey(p, before)
-	hash, n, ok := sessionPreviewPrefixTailHash(p, before.Size())
-	if !ok {
-		t.Fatal("hash unavailable")
+	digest, err := sessionPrefixDigest(context.Background(), p, before.Size())
+	if err != nil {
+		t.Fatal(err)
 	}
 	f, err := os.OpenFile(p, os.O_WRONLY, 0)
 	if err != nil {
@@ -56,11 +57,8 @@ func TestCacheFileIdentityRejectsSameSizeMiddleRewrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameHash, _, ok := sessionPreviewPrefixTailHash(p, after.Size())
-	if !ok || hash != sameHash {
-		t.Fatal("fixture must preserve head/tail hash")
-	}
-	if matchesFileInfo(p, after, key) || canAppendCacheFile(p, after, key, before.Size(), hash, n) {
+	afterKey := newFileCacheKey(p, after)
+	if _, appendable := sessionAppendDigest(context.Background(), p, afterKey, key, before.Size(), after.Size(), digest, before.Size()); appendable || matchesFileInfo(p, after, key) {
 		t.Fatal("same-size middle rewrite reused cached contents")
 	}
 }

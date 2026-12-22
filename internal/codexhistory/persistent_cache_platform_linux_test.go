@@ -1,6 +1,7 @@
 package codexhistory
 
 import (
+	"context"
 	"errors"
 	"os"
 	"syscall"
@@ -17,11 +18,24 @@ type cacheIdentityInfo struct {
 func (s cacheIdentityInfo) Sys() any { return &s.stat }
 
 func TestCacheFileIdentityExt4SurvivesDeviceRenumbering(t *testing.T) {
+	testCacheFileIdentitySurvivesDeviceRenumbering(t, "ext4-fsid")
+}
+
+func TestCacheFileIdentityBtrfsSurvivesDeviceRenumbering(t *testing.T) {
+	testCacheFileIdentitySurvivesDeviceRenumbering(t, "btrfs-fsid")
+}
+
+func testCacheFileIdentitySurvivesDeviceRenumbering(t *testing.T, tag string) {
 	lockCodexHistoryTestHooks(t)
 	old := cacheStatfs
 	t.Cleanup(func() { cacheStatfs = old })
 	cacheStatfs = func(_ string, s *unix.Statfs_t) error {
-		s.Type = unix.EXT4_SUPER_MAGIC
+		switch tag {
+		case "btrfs-fsid":
+			s.Type = unix.BTRFS_SUPER_MAGIC
+		default:
+			s.Type = unix.EXT4_SUPER_MAGIC
+		}
 		s.Fsid.Val = [2]int32{123, 456}
 		return nil
 	}
@@ -35,13 +49,13 @@ func TestCacheFileIdentityExt4SurvivesDeviceRenumbering(t *testing.T) {
 	b := a
 	b.stat.Dev = 2096
 	key := newFileCacheKey(p, a)
-	if key.DevKind != "ext4-fsid" {
+	if key.DevKind != tag {
 		t.Fatalf("missing identity namespace: %+v", key)
 	}
 	if !matchesFileInfo(p, b, key) {
-		t.Fatal("device renumbering invalidated unchanged ext4 identity")
+		t.Fatal("device renumbering invalidated unchanged filesystem identity")
 	}
-	if !canAppendCacheFile(p, b, key, 0, "", 0) {
+	if _, ok := sessionAppendDigest(context.Background(), p, newFileCacheKey(p, b), key, 0, 0, "", 0); !ok {
 		t.Fatal("device renumbering rejected the unchanged append base")
 	}
 	decoded := fileCacheKey{}
@@ -57,12 +71,17 @@ func TestCacheFileIdentityExt4SurvivesDeviceRenumbering(t *testing.T) {
 	}
 	// A different filesystem with the same inode must still invalidate the cache.
 	cacheStatfs = func(_ string, s *unix.Statfs_t) error {
-		s.Type = unix.EXT4_SUPER_MAGIC
+		switch tag {
+		case "btrfs-fsid":
+			s.Type = unix.BTRFS_SUPER_MAGIC
+		default:
+			s.Type = unix.EXT4_SUPER_MAGIC
+		}
 		s.Fsid.Val = [2]int32{123, 457}
 		return nil
 	}
-	if matchesFileInfo(p, b, key) || canAppendCacheFile(p, b, key, 0, "", 0) {
-		t.Fatal("different filesystem reused cached data")
+	if _, ok := sessionAppendDigest(context.Background(), p, newFileCacheKey(p, b), key, 0, 0, "", 0); matchesFileInfo(p, b, key) || ok {
+		t.Fatal("different filesystem or subvolume reused cached data")
 	}
 }
 
