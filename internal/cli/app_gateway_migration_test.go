@@ -175,6 +175,9 @@ func TestEnsureCodexAppGatewayURLRejectsWrongStableGatewayIdentity(t *testing.T)
 func TestEnsureAppGatewayProcessDoesNotDuplicatePartialServiceInstall(t *testing.T) {
 	stateDir := t.TempDir()
 	resetAppGatewayEnsureHooks(t, stateDir)
+	oldGOOS := appGatewayServiceGOOS
+	t.Cleanup(func() { appGatewayServiceGOOS = oldGOOS })
+	appGatewayServiceGOOS = func() string { return "windows" }
 	store, profile := appGatewayTestStore(t, nil)
 	registry, err := appgateway.NewRegistry(stateDir)
 	if err != nil {
@@ -200,6 +203,13 @@ func TestEnsureAppGatewayProcessDoesNotDuplicatePartialServiceInstall(t *testing
 	}
 	if got != fmt.Sprintf("http://127.0.0.1:%d", reg.HTTPPort) || startCalls.Load() != 0 {
 		t.Fatalf("partial service install fallback = %q/start calls %d", got, startCalls.Load())
+	}
+	appGatewayServiceGOOS = func() string { return "darwin" }
+	if _, err := ensureAppGatewayProcess(context.Background(), store, profile, registry, reg, stateDir, nil); err == nil || !strings.Contains(err.Error(), "launcher write failed") {
+		t.Fatalf("macOS launchd failure = %v", err)
+	}
+	if startCalls.Load() != 0 {
+		t.Fatalf("macOS launchd failure started %d detached processes", startCalls.Load())
 	}
 }
 
