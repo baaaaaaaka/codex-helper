@@ -4,6 +4,7 @@ Auto-updated by `.github/workflows/codex-release-monitor.yml`.
 
 | Codex version | linux | mac | windows | centos7 | rockylinux8 | ubuntu20.04 | last_tested_utc |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.180.0-alpha.28 | pass | not-run | pass | pass | pass | pass | 2026-12-22T19:44:53Z |
 | 0.180.0-alpha.25 | pass | pass | pass | pass | pass | pass | 2026-12-22T12:41:36Z |
 | 0.180.0-alpha.21 | pass | pass | pass | pass | pass | pass | 2026-12-22T04:43:54Z |
 | 0.180.0-alpha.19 | pass | pass | pass | pass | pass | pass | 2026-12-21T23:44:43Z |
@@ -17,12 +18,12 @@ Auto-updated by `.github/workflows/codex-release-monitor.yml`.
 | 0.180.0-alpha.2 | pass | pass | pass | pass | pass | pass | 2026-12-16T07:35:53Z |
 | 0.179.0 | pass | pass | pass | pass | pass | pass | 2026-12-21T07:32:41Z |
 | 0.179.0-alpha.3 | pass | not-run | pass | pass | pass | pass | 2026-12-15T16:03:50Z |
-| 0.178.0 | pass | pass | pass | pass | pass | pass | 2026-12-19T13:32:33Z |
+| 0.178.0 | pass | pass | pass | pass | pass | pass | 2026-12-22T19:44:53Z |
 | 0.178.0-alpha.7 | pass | not-run | pass | pass | pass | pass | 2026-12-14T22:01:39Z |
 | 0.178.0-alpha.5 | pass | pass | pass | pass | pass | pass | 2026-12-13T00:43:43Z |
 | 0.178.0-alpha.3 | pass | pass | pass | pass | pass | pass | 2026-12-12T08:55:16Z |
 | 0.178.0-alpha.2 | pass | pass | pass | pass | pass | pass | 2026-12-11T01:45:58Z |
-| 0.177.4 | pass | pass | pass | pass | pass | pass | 2026-12-19T13:32:33Z |
+| 0.177.4 | pass | pass | pass | pass | pass | pass | 2026-12-22T19:44:54Z |
 | 0.177.3 | pass | pass | pass | pass | pass | pass | 2026-12-15T16:03:50Z |
 | 0.177.1 | pass | pass | pass | pass | pass | pass | 2026-12-15T16:03:50Z |
 | 0.177.0 | pass | pass | pass | pass | pass | pass | 2026-12-11T01:45:58Z |
