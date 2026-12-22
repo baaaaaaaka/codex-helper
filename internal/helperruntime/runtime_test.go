@@ -38,8 +38,10 @@ func TestRecoverPreviousSwapsActiveWithoutRunningActiveRuntime(t *testing.T) {
 	t.Cleanup(func() { executablePath = previousExecutablePath })
 	denied := fmt.Errorf("incompatible Teams schema")
 	if _, err := RecoverPrevious(context.Background(), func(_ context.Context, target, version string) error {
-		if version != "v1.0.0" || target != VersionPath(root, version, runtime.GOOS) {
-			t.Fatalf("recovery admission target = %s %s", target, version)
+		got, gotErr := os.Stat(target)
+		want, wantErr := os.Stat(VersionPath(root, version, runtime.GOOS))
+		if version != "v1.0.0" || gotErr != nil || wantErr != nil || !os.SameFile(got, want) {
+			t.Fatalf("recovery admission target = %s %s, stat errors = %v, %v", target, version, gotErr, wantErr)
 		}
 		return denied
 	}); err != denied {
