@@ -482,7 +482,8 @@ func newProxyListCmd(root *rootOptions) *cobra.Command {
 func newProxyStopCmd(root *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stop [instance-id]",
-		Short: "Stop a proxy instance",
+		Short: "Stop a saved proxy instance",
+		Long:  "Stop a saved proxy instance. App Gateway services are managed by their platform service manager.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, _, err := newRootStore(root, "")
@@ -564,6 +565,7 @@ func newProxyPruneCmd(root *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "prune",
 		Short: "Remove dead proxy records, preserving live owners, startup leases and recovery blocks",
+		Long:  "Remove stale saved proxy instances. The next command that needs an App Gateway checks its listener and starts or repairs the service.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			store, _, err := newRootStore(root, "")

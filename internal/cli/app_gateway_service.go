@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +14,7 @@ import (
 	"github.com/baaaaaaaka/codex-helper/internal/appgateway"
 	"github.com/baaaaaaaka/codex-helper/internal/config"
 	"github.com/baaaaaaaka/codex-helper/internal/helperpath"
+	"github.com/baaaaaaaka/codex-helper/internal/helperruntime"
 )
 
 var (
@@ -28,21 +31,40 @@ func appGatewayServiceName(reg appgateway.Registration) string {
 	return "codex-helper-app-gateway-" + reg.ID
 }
 
-func ensureAppGatewayService(ctx context.Context, store *config.Store, profile config.Profile, reg appgateway.Registration, stateDir string) (bool, error) {
-	if store == nil {
-		return false, fmt.Errorf("app gateway service config store is required")
+// appGatewayExecutable resolves the installation entry for both launch modes.
+func appGatewayExecutable() (string, error) {
+	if current, managed := helperruntime.Current(); managed {
+		entry, err := filepath.EvalSymlinks(current.EntryPath)
+		if err != nil {
+			return "", fmt.Errorf("resolve App Gateway installation entry %s: %w", current.EntryPath, err)
+		}
+		for part := filepath.Clean(entry); part != filepath.Dir(part); part = filepath.Dir(part) {
+			if filepath.Base(part) == ".cxp-runtime" {
+				return "", fmt.Errorf("App Gateway installation entry is inside a runtime directory: %s", entry)
+			}
+		}
+		resolved, err := helperpath.StableRunnablePath(entry, helperpath.Options{})
+		return resolved.Path, err
 	}
 	exe, err := proxyExecutable()
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	resolved, err := helperpath.StableRunnablePathFromSources(exe, restartArgv0(), helperpath.Options{})
+	return resolved.Path, err
+}
+
+func ensureAppGatewayService(ctx context.Context, store *config.Store, profile config.Profile, reg appgateway.Registration, stateDir string, repair bool) (bool, error) {
+	if store == nil {
+		return false, fmt.Errorf("app gateway service config store is required")
+	}
+	exe, err := appGatewayExecutable()
 	if err != nil {
 		return false, err
 	}
 	spec := appgateway.ServiceSpec{
 		Name:       appGatewayServiceName(reg),
-		Executable: resolved.Path,
+		Executable: exe,
 		ConfigPath: store.Path(),
 		ProfileID:  profile.ID,
 		StateDir:   stateDir,
@@ -53,7 +75,7 @@ func ensureAppGatewayService(ctx context.Context, store *config.Store, profile c
 		return ensureAppGatewayWindowsTask(ctx, spec)
 	case "darwin":
 		spec.Platform = appgateway.ServiceLaunchd
-		return ensureAppGatewayLaunchAgent(ctx, spec)
+		return ensureAppGatewayLaunchAgent(ctx, spec, repair)
 	case "linux":
 		if appGatewayServiceIsWSL() {
 			return false, fmt.Errorf("WSL requires a Windows-side App Gateway companion")
@@ -91,27 +113,71 @@ func ensureAppGatewaySystemd(ctx context.Context, spec appgateway.ServiceSpec) (
 	return true, nil
 }
 
-func ensureAppGatewayLaunchAgent(ctx context.Context, spec appgateway.ServiceSpec) (bool, error) {
+// A true result reserves ownership for launchd, including when its state is
+// uncertain. A detached daemon must not compete with a registered job.
+func ensureAppGatewayLaunchAgent(ctx context.Context, spec appgateway.ServiceSpec, repair bool) (bool, error) {
 	home, err := appGatewayServiceUserHome()
 	if err != nil {
-		return false, err
+		return true, err
 	}
 	launchDir := filepath.Join(home, "Library", "LaunchAgents")
 	if err := os.MkdirAll(launchDir, 0o700); err != nil {
-		return false, fmt.Errorf("create LaunchAgents directory: %w", err)
+		return true, fmt.Errorf("create LaunchAgents directory: %w", err)
 	}
+	spec.LogPath = appGatewayLaunchdLogPath(spec.StateDir, spec.ProfileID)
 	rendered, err := spec.Render()
 	if err != nil {
-		return false, err
+		return true, err
 	}
 	plistPath := filepath.Join(launchDir, spec.UnitName()+".plist")
-	if err := writeAppGatewayPrivateFile(plistPath, rendered, 0o600); err != nil {
-		return false, fmt.Errorf("write app gateway LaunchAgent: %w", err)
+	previous, err := os.ReadFile(plistPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true, fmt.Errorf("read app gateway LaunchAgent: %w", err)
 	}
-	if _, err := appGatewayServiceRunCommand(ctx, "launchctl", "load", "-w", plistPath); err != nil {
-		return false, fmt.Errorf("load app gateway LaunchAgent: %w", err)
+	domain := teamsServiceLaunchctlUserTarget()
+	target := domain + "/" + spec.UnitName()
+	run := func(args ...string) error {
+		data, err := appGatewayServiceRunCommand(ctx, "launchctl", args...)
+		if err != nil {
+			return fmt.Errorf("launchctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(data)))
+		}
+		return nil
+	}
+
+	// Stage the new definition before unloading anything. A later attempt
+	// reconciles the loaded job even when the plist is already up to date.
+	if err := prepareLaunchdLog(spec.LogPath); err != nil {
+		return true, err
+	}
+	if err := writeAppGatewayPrivateFile(plistPath, rendered, 0o600); err != nil {
+		return true, fmt.Errorf("write app gateway LaunchAgent: %w", err)
+	}
+	if run("print", target) == nil {
+		if !repair && bytes.Equal(previous, rendered) {
+			return true, nil // a takeover job can already be waiting on the legacy port
+		}
+		if err := run("bootout", target); err != nil {
+			return true, err
+		}
+	}
+	// Bootstrap is authoritative when inspection fails. Preserve launchd
+	// ownership on errors that could leave an existing job in place.
+	output, err := appGatewayServiceRunCommand(ctx, "launchctl", "bootstrap", domain, plistPath)
+	if err != nil {
+		diagnostic := strings.TrimSpace(string(output))
+		startErr := fmt.Errorf("launchctl bootstrap %s for App Gateway %s (log %s): %w: %s", domain, spec.Name, spec.LogPath, err, diagnostic)
+		// On a headless login launchd can confirm that no GUI domain exists.
+		// Keep the detached path available in that case.
+		if strings.Contains(strings.ToLower(diagnostic), "could not find domain for") {
+			return false, startErr
+		}
+		return true, startErr
 	}
 	return true, nil
+}
+
+func appGatewayLaunchdLogPath(stateDir, profileID string) string {
+	return strings.TrimSuffix(appGatewayLogPath(stateDir, profileID), ".log") + ".launchd.log"
 }
 
 func ensureAppGatewayWindowsTask(ctx context.Context, spec appgateway.ServiceSpec) (bool, error) {

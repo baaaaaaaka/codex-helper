@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/baaaaaaaka/codex-helper/internal/candidateupdate"
 	"github.com/baaaaaaaka/codex-helper/internal/helperpath"
 	"github.com/baaaaaaaka/codex-helper/internal/helperruntime"
@@ -72,6 +74,7 @@ type UpdateOptions struct {
 	RuntimeRoot         string
 	RuntimeEntryPath    string
 	CandidateOwnedApply bool
+	CheckDowngrade      candidateupdate.RuntimeCompatibilityCheck
 }
 
 type PendingReplacementMode int
@@ -316,7 +319,8 @@ func PerformUpdate(ctx context.Context, opts UpdateOptions) (ApplyResult, error)
 			_ = os.Remove(tmpPath)
 			return ApplyResult{}, err
 		}
-		if _, err := helperruntime.ReadBoot(runtimeRoot); err != nil {
+		boot, err := helperruntime.ReadBoot(runtimeRoot)
+		if err != nil {
 			_ = os.Remove(tmpPath)
 			return ApplyResult{}, fmt.Errorf("%w: %v", helperruntime.ErrBootstrapState, err)
 		}
@@ -328,10 +332,16 @@ func PerformUpdate(ctx context.Context, opts UpdateOptions) (ApplyResult, error)
 			_ = os.Remove(tmpPath)
 			return ApplyResult{}, err
 		}
+		if target, ok := helperruntime.NormalizeVersion(verNoV); ok && semver.Compare(target, boot.Good) < 0 && opts.CheckDowngrade != nil {
+			if err := opts.CheckDowngrade(ctx, tmpPath, target); err != nil {
+				_ = os.Remove(tmpPath)
+				return ApplyResult{}, err
+			}
+		}
 		if opts.CandidateOwnedApply {
 			requestID := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 			result, applyErr := candidateupdate.Invoke(ctx, tmpPath, candidateupdate.Context{
-				SourceVersion: currentRuntimeVersion(runtimeRoot),
+				SourceVersion: boot.Good,
 				TargetVersion: verNoV,
 				RuntimeRoot:   runtimeRoot,
 				EntryPath:     entryPath,
@@ -410,14 +420,6 @@ func sameCleanPath(left string, right string) bool {
 		return strings.EqualFold(left, right)
 	}
 	return left == right
-}
-
-func currentRuntimeVersion(root string) string {
-	version, err := helperruntime.ReadActive(root)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimPrefix(version, "v")
 }
 
 func fetchLatestSelectableRelease(ctx context.Context, repo string, timeout time.Duration, includePrerelease bool) (string, string, error) {

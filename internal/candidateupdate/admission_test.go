@@ -212,7 +212,7 @@ func TestLegacyInvocationIsPrivateBoundedAndExact(t *testing.T) {
 func TestLegacyProtocolDoesNotAcceptAmbiguousFlags(t *testing.T) {
 	for _, flags := range [][]string{{"--protocol=1"}, {"--context-file=x", "--protocol=1"}, {"--protocol=1", "--context-file=x", "--protocol=2"}} {
 		var out, err bytes.Buffer
-		code, handled := HandleInternalCommand(append([]string{"candidate", InternalCommand}, flags...), "v1.2.3", &out, &err)
+		code, handled := HandleInternalCommand(append([]string{"candidate", InternalCommand}, flags...), "v1.2.3", &out, &err, nil)
 		if !handled || code != 2 || out.Len() != 0 {
 			t.Fatalf("%v: %d %v", flags, code, handled)
 		}

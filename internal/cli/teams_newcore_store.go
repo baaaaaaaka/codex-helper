@@ -14,6 +14,7 @@ import (
 	"github.com/baaaaaaaka/codex-helper/internal/core/lease"
 	"github.com/baaaaaaaka/codex-helper/internal/core/migrate"
 	corestore "github.com/baaaaaaaka/codex-helper/internal/core/store"
+	"github.com/baaaaaaaka/codex-helper/internal/helperruntime"
 )
 
 var migratedMarkerRE = regexp.MustCompile(`^migrated to (.+) at \S+ by cxp teams migrate`)
@@ -145,7 +146,27 @@ func openTeamsCoreStore(ctx context.Context, holder *lease.Holder, sessionsDir s
 	if err := holder.Verify(); err != nil {
 		return nil, teamsLeaseLostError(err, plan.DB)
 	}
-	st, err := corestore.OpenWith(plan.DB, corestore.Options{Lease: holder, RequireExisting: plan.FromGen != 0})
+	opt := corestore.Options{Lease: holder, RequireExisting: plan.FromGen != 0}
+	if current, managed := helperruntime.Current(); managed {
+		// Serialize schema changes with recovery and updates. A startup on an
+		// unchanged schema needs no write access to the runtime directory.
+		opt.WithSchemaMigration = func(migrate func() error) error {
+			return helperruntime.WithRootLock(ctx, current.Root, func() error {
+				if err := holder.Verify(); err != nil {
+					return teamsLeaseLostError(err, plan.DB)
+				}
+				active, err := helperruntime.ReadActive(current.Root)
+				if err != nil {
+					return err
+				}
+				if active != current.Version {
+					return fmt.Errorf("Teams startup runtime %s was replaced by %s", current.Version, active)
+				}
+				return migrate()
+			})
+		}
+	}
+	st, err := corestore.OpenWith(plan.DB, opt)
 	if err != nil {
 		return nil, fmt.Errorf("open Teams core store: %w", err)
 	}

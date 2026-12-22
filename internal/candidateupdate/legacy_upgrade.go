@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"golang.org/x/mod/semver"
 	"io"
 	"os"
 	"os/exec"
@@ -255,7 +256,7 @@ func ownsUpgradeEntry(p updatestate.Pending, entry string) bool {
 func CheckBootstrapEntry(ctx context.Context, root, entry string) error {
 	err := helperruntime.ProbeProtocol(ctx, entry)
 	if err == nil {
-		return nil
+		return checkBootstrapRollbackBehavior(ctx, entry)
 	}
 	p, readErr := migrationPending(root)
 	if readErr != nil || !samePath(p.RuntimeRoot, root) || !ownsUpgradeEntry(p, entry) || validateMigration(p) != nil || !helperruntime.HasUpgradeForwarder(root, p.TargetVersion) {
@@ -269,6 +270,25 @@ func CheckBootstrapEntry(ctx context.Context, root, entry string) error {
 		return err
 	}
 	return nil
+}
+
+// The SQLite boot protocol existed before confirmed-runtime rollback was
+// removed. Probe the physical build without dispatching through boot.sqlite.
+func checkBootstrapRollbackBehavior(ctx context.Context, entry string) error {
+	out, err := helperruntime.ProbeExecutable(ctx, entry, []string{"--version"}, 0)
+	if err != nil {
+		return fmt.Errorf("probe installed bootstrap %s: %w; use the installer to refresh the entry", entry, err)
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) >= 3 && (fields[0] == "cxp" || fields[0] == "codex-proxy") && fields[1] == "version" {
+		if version, ok := helperruntime.NormalizeVersion(fields[2]); ok {
+			if semver.Compare(version, "v0.1.23-rc.44") >= 0 {
+				return nil
+			}
+			return fmt.Errorf("bootstrap %s (%s) can roll back a confirmed runtime; use the installer to refresh the entry", entry, version)
+		}
+	}
+	return fmt.Errorf("unknown bootstrap version for %s (%q); use the installer to refresh the entry", entry, out)
 }
 
 // The historical TUI stages a boot trial directly instead of calling the

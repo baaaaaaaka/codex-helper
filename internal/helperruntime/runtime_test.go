@@ -36,7 +36,19 @@ func TestRecoverPreviousSwapsActiveWithoutRunningActiveRuntime(t *testing.T) {
 	previousExecutablePath := executablePath
 	executablePath = func() (string, error) { return entry, nil }
 	t.Cleanup(func() { executablePath = previousExecutablePath })
-	recovered, err := RecoverPrevious(context.Background())
+	denied := fmt.Errorf("incompatible Teams schema")
+	if _, err := RecoverPrevious(context.Background(), func(_ context.Context, target, version string) error {
+		if version != "v1.0.0" || target != VersionPath(root, version, runtime.GOOS) {
+			t.Fatalf("recovery admission target = %s %s", target, version)
+		}
+		return denied
+	}); err != denied {
+		t.Fatalf("recovery admission error = %v", err)
+	}
+	if active, err := ReadActive(root); err != nil || active != "v2.0.0" {
+		t.Fatalf("rejected recovery changed active = %q, %v", active, err)
+	}
+	recovered, err := RecoverPrevious(context.Background(), func(context.Context, string, string) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,5 +459,25 @@ func BenchmarkReadNativeRuntimeSelection(b *testing.B) {
 		if got, err := ReadActive(root); err != nil || got != version {
 			b.Fatalf("pointer %q %v", got, err)
 		}
+	}
+}
+
+func TestLaunchRefusesUnmanagedImmutableRuntime(t *testing.T) {
+	t.Setenv(EnvRuntime, "")
+	t.Setenv(EnvDisable, "")
+	root := filepath.Join(t.TempDir(), ".cxp-runtime")
+	path := VersionPath(root, "v2.0.0", runtime.GOOS)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeExecutable(t, path, "immutable executable")
+	original := executablePath
+	executablePath = func() (string, error) { return path, nil }
+	t.Cleanup(func() { executablePath = original })
+	if _, handled, err := Launch("v2.0.0", []string{path}); !handled || err == nil || !strings.Contains(err.Error(), "immutable runtime") {
+		t.Fatalf("direct immutable launch = %v / %v", handled, err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), ".cxp-runtime")); !os.IsNotExist(err) {
+		t.Fatalf("nested runtime directory: %v", err)
 	}
 }

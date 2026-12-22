@@ -110,17 +110,20 @@ func TestCandidateLegacyOriginalUpdaterCompletesSQLiteCutover(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("CXP_LEGACY_RELEASE_ORIGIN", server.URL)
-	nativeFixture := os.Getenv("CXP_NATIVE_FIXTURE")
-	if nativeFixture == "" {
-		t.Fatal("CXP_NATIVE_FIXTURE is required; use scripts/ci/test_legacy_upgrade.sh")
+	nativeFixture := os.Getenv("CXP_SAFE_NATIVE_FIXTURE")
+	unsafeFixture := os.Getenv("CXP_NATIVE_FIXTURE")
+	if nativeFixture == "" || unsafeFixture == "" {
+		t.Fatal("CXP_SAFE_NATIVE_FIXTURE and CXP_NATIVE_FIXTURE are required; use scripts/ci/test_legacy_upgrade.sh")
 	}
 	for _, tc := range []struct {
 		name, source, version string
 		safeBoot, native      bool
+		blocked               bool
 	}{
-		{"legacy-active", fixture, "v0.1.22-rc.96", false, false},
-		{"protocol-one", fixture, "v0.1.22-rc.96", true, false},
-		{"native-predecessor", nativeFixture, "v0.1.22-rc.104", false, true},
+		{"legacy-active", fixture, "v0.1.22-rc.96", false, false, false},
+		{"protocol-one", fixture, "v0.1.22-rc.96", true, false, false},
+		{"native-predecessor", nativeFixture, "v0.1.23-rc.44", false, true, false},
+		{"unsafe-native-predecessor", unsafeFixture, "v0.1.22-rc.104", false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.safeBoot {
@@ -172,7 +175,24 @@ func TestCandidateLegacyOriginalUpdaterCompletesSQLiteCutover(t *testing.T) {
 					t.Fatal("hold entry did not map", line, err)
 				}
 			}
-			runUpgradeCLI(t, entry, false, "--config", config, "upgrade", "--repo", "baaaaaaaka/codex-helper", "--version", "v9.99.0", "--install-path", entry)
+			args := []string{"--config", config, "upgrade", "--repo", "baaaaaaaka/codex-helper", "--version", "v9.99.0", "--install-path", entry}
+			if tc.blocked {
+				bootPath := filepath.Join(root, helperruntime.BootFile)
+				before, err := os.ReadFile(bootPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out := runUpgradeCLI(t, entry, true, args...)
+				if !strings.Contains(string(out), "candidate update: bootstrap") || !strings.Contains(string(out), "can roll back a confirmed runtime") {
+					t.Fatalf("candidate allowed unsafe entry: %s", out)
+				}
+				after, err := os.ReadFile(bootPath)
+				if err != nil || !bytes.Equal(before, after) {
+					t.Fatalf("candidate changed the boot selection: %v", err)
+				}
+				return
+			}
+			runUpgradeCLI(t, entry, false, args...)
 			if _, err := os.Stat(filepath.Join(root, helperruntime.BootFile)); !tc.native && !os.IsNotExist(err) {
 				t.Fatalf("native admission preceded old caller's final writes: %v", err)
 			}
@@ -426,5 +446,43 @@ func TestCandidateLegacyNativeReinstallFixesCommandRollback(t *testing.T) {
 	}
 	if out := runUpgradeCLI(t, entry, false, "--config", config, "teams", "status"); !strings.Contains(string(out), "Running version: v9.99.0-regression") {
 		t.Fatalf("current store unreadable after failed command: %s", out)
+	}
+	if out := runUpgradeCLI(t, entry, true, "--recover-previous"); !strings.Contains(string(out), "cannot prove that it reads Teams schema") {
+		t.Fatalf("recovery admitted an older reader: %s", out)
+	}
+	after, err = os.ReadFile(filepath.Join(root, helperruntime.BootFile))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("incompatible recovery changed the boot selection: %v", err)
+	}
+}
+
+func TestCandidateLegacyRejectsUnsafeNativeBootstrap(t *testing.T) {
+	legacyEnvironment(t)
+	fixture := os.Getenv("CXP_UNSAFE_NATIVE_FIXTURE")
+	if fixture == "" {
+		fixture = os.Getenv("CXP_NATIVE_FIXTURE")
+	}
+	if fixture == "" {
+		t.Fatal("CXP_NATIVE_FIXTURE is required")
+	}
+	install := t.TempDir()
+	entry := filepath.Join(install, helperruntime.BinaryName(runtime.GOOS))
+	root := filepath.Join(install, ".cxp-runtime")
+	copyUpgradeBinary(t, fixture, entry)
+	runUpgradeCLI(t, entry, false, "--cxp-install-bootstrap", "--target", entry)
+	before, err := os.ReadFile(filepath.Join(root, helperruntime.BootFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := buildUpgradeCandidate(t, "v9.99.0")
+	_, err = Invoke(context.Background(), candidate, Context{
+		TargetVersion: "v9.99.0", RuntimeRoot: root, EntryPath: entry, RequestID: "unsafe-native-entry",
+	}, time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "can roll back a confirmed runtime") {
+		t.Fatalf("unsafe protocol-two bootstrap admitted: %v", err)
+	}
+	after, err := os.ReadFile(filepath.Join(root, helperruntime.BootFile))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("bootstrap rejection changed installed selection: %v", err)
 	}
 }

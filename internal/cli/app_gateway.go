@@ -21,6 +21,7 @@ import (
 	"github.com/baaaaaaaka/codex-helper/internal/appgateway"
 	"github.com/baaaaaaaka/codex-helper/internal/config"
 	"github.com/baaaaaaaka/codex-helper/internal/helperpath"
+	"github.com/baaaaaaaka/codex-helper/internal/helperruntime"
 	"github.com/baaaaaaaka/codex-helper/internal/ids"
 	"github.com/baaaaaaaka/codex-helper/internal/stack"
 )
@@ -317,9 +318,9 @@ func ensureCodexAppGatewayURLLocked(ctx context.Context, store *config.Store, pr
 				// daemon exits. It never opens a second client-visible port.
 				reg.ReplacedInstanceID = inst.ID
 				_ = registry.Save(reg)
-				if installed, serviceErr := appGatewayEnsureServiceFn(ctx, store, profile, reg, stateDir); installed {
+				if installed, serviceErr := appGatewayEnsureServiceFn(ctx, store, profile, reg, stateDir, false); installed {
 					if serviceErr != nil && log != nil {
-						_, _ = fmt.Fprintf(log, "warning: App Gateway service is active but its Start Menu launcher was not updated: %v\n", serviceErr)
+						_, _ = fmt.Fprintf(log, "warning: App Gateway service setup: %v\n", serviceErr)
 					}
 				} else {
 					if _, startErr := appGatewayStartDetachedFn(store, profile, registry, reg, stateDir, log); startErr != nil && log != nil {
@@ -383,9 +384,22 @@ func ensureAppGatewayProcess(ctx context.Context, store *config.Store, profile c
 		}
 		return fmt.Sprintf("http://127.0.0.1:%d", reg.HTTPPort), nil
 	}
-	if installed, serviceErr := appGatewayEnsureServiceFn(ctx, store, profile, reg, stateDir); installed {
+	if installed, serviceErr := appGatewayEnsureServiceFn(ctx, store, profile, reg, stateDir, true); installed {
+		if serviceErr != nil && appGatewayServiceGOOS() == "darwin" {
+			return "", serviceErr
+		}
 		if err := appGatewayWaitFn(ctx, reg.HTTPPort, reg.ID); err != nil {
+			if serviceErr != nil {
+				return "", errors.Join(serviceErr, err)
+			}
+			if appGatewayServiceGOOS() == "darwin" {
+				startupLog := appGatewayLaunchdLogPath(stateDir, profile.ID)
+				return "", fmt.Errorf("%w; Gateway startup log: %s; Gateway run log: %s.run", err, startupLog, startupLog)
+			}
 			return "", err
+		}
+		if serviceErr != nil && log != nil {
+			_, _ = fmt.Fprintf(log, "warning: App Gateway service setup: %v\n", serviceErr)
 		}
 		if health, probeErr := appgateway.Probe(ctx, reg.HTTPPort, 500*time.Millisecond); probeErr == nil {
 			warnIfAppGatewayPending(log, health)
@@ -413,21 +427,13 @@ func ensureAppGatewayProcess(ctx context.Context, store *config.Store, profile c
 }
 
 func startAppGatewayDetached(store *config.Store, profile config.Profile, registry *appgateway.Registry, reg appgateway.Registration, stateDir string, log io.Writer) (*detachedProcess, error) {
-	exe, err := proxyExecutable()
+	exe, err := appGatewayExecutable()
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := helperpath.StableRunnablePathFromSources(exe, restartArgv0(), helperpath.Options{})
-	if err != nil {
-		return nil, err
-	}
-	args := []string{
-		"--config", store.Path(),
-		"proxy", "app-gateway", "run",
-		"--profile-id", profile.ID,
-		"--state-dir", stateDir,
-	}
-	cmd := proxyCommand(resolved.Path, args...)
+	spec := appgateway.ServiceSpec{ConfigPath: store.Path(), ProfileID: profile.ID, StateDir: stateDir}
+	cmd := proxyCommand(exe, spec.Args()...)
+	cmd.Env = helperruntime.LauncherEnvironment(cmd.Environ())
 	cmd.Stdin = nil
 	logPath := appGatewayLogPath(stateDir, profile.ID)
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {

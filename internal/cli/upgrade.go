@@ -61,6 +61,7 @@ func newUpgradeCmd(_ *rootOptions) *cobra.Command {
 				err = withTeamsHelperUpgradeInstallLock(ctx, resolvedInstallPath, func() error {
 					var updateErr error
 					res, updateErr = performUpdate(ctx, update.UpdateOptions{
+						CheckDowngrade:    CheckTeamsRuntimeRecovery,
 						Repo:              repo,
 						Version:           versionOverride,
 						InstallPath:       resolvedInstallPath,
@@ -124,6 +125,7 @@ func runUpgradeWithTeamsServiceRestart(ctx context.Context, in io.Reader, out io
 			return prepareErr
 		}
 		res, prepareErr = performUpdate(ctx, update.UpdateOptions{
+			CheckDowngrade:    CheckTeamsRuntimeRecovery,
 			Repo:              repo,
 			Version:           versionOverride,
 			InstallPath:       resolvedInstallPath,

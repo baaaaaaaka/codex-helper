@@ -9,11 +9,14 @@ if [[ "${OS:-}" == Windows_NT ]]; then
 fi
 python3 scripts/ci/prepare_legacy_upgrade.py --scratch "$TMPDIR"
 python3 scripts/ci/prepare_legacy_upgrade.py --baseline native --scratch "$TMPDIR"
+python3 scripts/ci/prepare_legacy_upgrade.py --baseline safe-native --scratch "$TMPDIR"
 export CXP_LEGACY_FIXTURE="$TMPDIR/rc96"
 export CXP_NATIVE_FIXTURE="$TMPDIR/rc104"
+export CXP_SAFE_NATIVE_FIXTURE="$TMPDIR/safe-native"
 [[ "${OS:-}" != Windows_NT ]] || CXP_LEGACY_FIXTURE="$TMPDIR/rc96.exe"
 [[ "${OS:-}" != Windows_NT ]] || CXP_NATIVE_FIXTURE="$TMPDIR/rc104.exe"
 if [[ "${OS:-}" == Windows_NT ]]; then
+  CXP_SAFE_NATIVE_FIXTURE="$TMPDIR/safe-native.exe"
   python3 scripts/ci/prepare_legacy_upgrade.py --baseline pre-protocol --scratch "$TMPDIR"
   export CXP_PRE_PROTOCOL_FIXTURE="$TMPDIR/rc83.exe"
 fi

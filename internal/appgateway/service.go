@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const LaunchdLogEnv = "CXP_LAUNCHD_LOG"
+
 type ServicePlatform string
 
 const (
@@ -23,6 +25,7 @@ type ServiceSpec struct {
 	ConfigPath string
 	ProfileID  string
 	StateDir   string
+	LogPath    string
 }
 
 func (s ServiceSpec) Args() []string {
@@ -111,6 +114,11 @@ func renderLaunchd(s ServiceSpec) string {
 	}
 	b.WriteString("</array>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><true/>\n")
 	b.WriteString("<key>ProcessType</key><string>Interactive</string>\n")
+	if s.LogPath != "" {
+		b.WriteString("<key>StandardOutPath</key><string>" + xmlEscape(s.LogPath) + "</string>\n")
+		b.WriteString("<key>StandardErrorPath</key><string>" + xmlEscape(s.LogPath) + "</string>\n")
+		b.WriteString("<key>EnvironmentVariables</key><dict><key>" + LaunchdLogEnv + "</key><string>" + xmlEscape(s.LogPath) + "</string></dict>\n")
+	}
 	b.WriteString("</dict></plist>\n")
 	return b.String()
 }

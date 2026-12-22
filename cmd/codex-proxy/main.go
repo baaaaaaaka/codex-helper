@@ -24,6 +24,11 @@ func main() {
 }
 
 func runMain(args []string) int {
+	defer cli.LaunchdLogCleanup()()
+	if len(args) == 2 && args[1] == cli.CoreSchemaProbeFlag {
+		_, _ = fmt.Fprintln(os.Stdout, cli.CoreSchemaVersion())
+		return 0
+	}
 	if code, handled := helperruntime.HandleBootstrapInstall(args, cli.RuntimeVersion(), os.Stderr); handled {
 		return code
 	}
@@ -41,7 +46,7 @@ func runMain(args []string) int {
 	}
 	if len(args) == 2 && args[1] == "--recover-previous" {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		version, err := helperruntime.RecoverPrevious(ctx)
+		version, err := helperruntime.RecoverPrevious(ctx, cli.CheckTeamsRuntimeRecovery)
 		cancel()
 		if err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "Error: recover previous cxp runtime: %v\n", err)
@@ -50,7 +55,7 @@ func runMain(args []string) int {
 		_, _ = fmt.Fprintf(os.Stdout, "Recovered previous cxp runtime %s. Restart the helper to use it.\n", version)
 		return 0
 	}
-	if exitCode, handled := candidateupdate.HandleInternalCommand(args, cli.RuntimeVersion(), os.Stdout, os.Stderr); handled {
+	if exitCode, handled := candidateupdate.HandleInternalCommand(args, cli.RuntimeVersion(), os.Stdout, os.Stderr, cli.CheckTeamsRuntimeRecovery); handled {
 		return exitCode
 	}
 	if code, handled := candidateupdate.HandleUpgradeRepair(args, os.Stdout, os.Stderr); handled {

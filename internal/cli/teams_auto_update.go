@@ -173,6 +173,7 @@ func (u teamsReleaseAutoUpdater) ApplyWithOptions(ctx context.Context, candidate
 	defer func() { _ = lock.Unlock() }()
 	activationPending, activationReason := teamsAutoUpdateShouldDeferActivation(installPath)
 	res, err := performUpdate(ctx, update.UpdateOptions{
+		CheckDowngrade:     CheckTeamsRuntimeRecovery,
 		Repo:               u.repo,
 		Version:            candidate.TagName,
 		InstallPath:        installPath,

@@ -298,7 +298,7 @@ func TestTUIAutoStagesOnceAndKeepsStableEntry(t *testing.T) {
 	c := tuiUpdateFixture(t)
 	now := time.Now().UTC()
 	payload := []byte("#!/bin/sh\nif [ \"$1\" = \"--cxp-boot-protocol\" ]; then printf '2\\n'; else printf 'cxp version 2.0.0\\n'; fi\n")
-	if err := os.WriteFile(c.EntryPath, []byte("#!/bin/sh\nprintf '2\\n'\n"), 0755); err != nil {
+	if err := os.WriteFile(c.EntryPath, []byte("#!/bin/sh\nif [ \"$1\" = \"--cxp-boot-protocol\" ]; then printf '2\\n'; else printf 'cxp version 1.0.0\\n'; fi\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	m := tuiManifestFixture(t, payload, now)

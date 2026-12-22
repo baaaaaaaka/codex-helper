@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/baaaaaaaka/codex-helper/internal/helperpath"
 	"github.com/baaaaaaaka/codex-helper/internal/helperruntime"
 	"github.com/baaaaaaaka/codex-helper/internal/managedinstall"
@@ -39,6 +41,9 @@ type Result struct {
 
 // Resolves the executing candidate, never a stable launcher inherited from its parent.
 var candidateExecutablePath = helperpath.RawExecutable
+
+// RuntimeCompatibilityCheck is supplied by the executable that owns Teams store selection.
+type RuntimeCompatibilityCheck func(context.Context, string, string) error
 
 // Invoke asks a downloaded candidate to own the managed-runtime state
 // transition. The caller remains responsible only for download, validation,
@@ -97,7 +102,7 @@ func Invoke(ctx context.Context, candidate string, request Context, timeout time
 
 // HandleInternalCommand executes the fixed candidate-owned update ABI before
 // immutable-runtime dispatch or Cobra initialization.
-func HandleInternalCommand(args []string, buildVersion string, stdout io.Writer, stderr io.Writer) (int, bool) {
+func HandleInternalCommand(args []string, buildVersion string, stdout io.Writer, stderr io.Writer, check RuntimeCompatibilityCheck) (int, bool) {
 	if len(args) < 2 || args[1] != InternalCommand {
 		return 0, false
 	}
@@ -129,7 +134,7 @@ func HandleInternalCommand(args []string, buildVersion string, stdout io.Writer,
 		_, _ = fmt.Fprintf(stderr, "candidate update: %v\n", err)
 		return 1, true
 	}
-	result, err := Apply(context.Background(), request, buildVersion)
+	result, err := apply(context.Background(), request, buildVersion, check)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "candidate update: %v\n", err)
 		return 1, true
@@ -141,7 +146,7 @@ func HandleInternalCommand(args []string, buildVersion string, stdout io.Writer,
 	return 0, true
 }
 
-func Apply(ctx context.Context, request Context, buildVersion string) (Result, error) {
+func apply(ctx context.Context, request Context, buildVersion string, check RuntimeCompatibilityCheck) (Result, error) {
 	if err := validateContext(request, buildVersion); err != nil {
 		return Result{}, err
 	}
@@ -156,16 +161,15 @@ func Apply(ctx context.Context, request Context, buildVersion string) (Result, e
 	if !strings.EqualFold(actualHash, strings.TrimSpace(request.CandidateSHA256)) {
 		return Result{}, fmt.Errorf("candidate sha256 = %s, want %s", actualHash, request.CandidateSHA256)
 	}
-	if err := CheckBootstrapEntry(ctx, request.RuntimeRoot, request.EntryPath); err != nil {
-		return Result{}, err
-	}
 	if _, err := helperruntime.ReadBoot(request.RuntimeRoot); err != nil {
 		return Result{}, fmt.Errorf("%w: %v", helperruntime.ErrBootstrapState, err)
 	}
 	var result Result
 	err = helperruntime.WithRootLock(ctx, request.RuntimeRoot, func() error {
-		// Validate the final immutable path before changing any launcher or
-		// default. A failed update must not leave the next start pointing at it.
+		if err := CheckBootstrapEntry(ctx, request.RuntimeRoot, request.EntryPath); err != nil {
+			return err
+		}
+		// Validate the final immutable path before changing the default.
 		installed, err := helperruntime.InstallVersion(request.RuntimeRoot, executable, request.TargetVersion, runtime.GOOS, false)
 		if err != nil {
 			return err
@@ -174,7 +178,7 @@ func Apply(ctx context.Context, request Context, buildVersion string) (Result, e
 			return err
 		}
 		var reconcileErr error
-		result, reconcileErr = reconcileLocked(request, executable)
+		result, reconcileErr = reconcileLocked(ctx, request, executable, check)
 		return reconcileErr
 	})
 	if err != nil {
@@ -198,7 +202,7 @@ func CheckNativeBootstrap() error {
 	return nil
 }
 
-func reconcileLocked(request Context, source string) (Result, error) {
+func reconcileLocked(ctx context.Context, request Context, source string, check RuntimeCompatibilityCheck) (Result, error) {
 	boot, err := helperruntime.ReadBoot(request.RuntimeRoot)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %v", helperruntime.ErrBootstrapState, err)
@@ -227,6 +231,11 @@ func reconcileLocked(request Context, source string) (Result, error) {
 	info, err := os.Stat(request.EntryPath)
 	if err != nil || !info.Mode().IsRegular() {
 		return Result{}, fmt.Errorf("safe boot entry is missing or invalid; restore it with the installer: %v", err)
+	}
+	if semver.Compare(targetVersion, boot.Good) < 0 && check != nil {
+		if err := check(ctx, installed, targetVersion); err != nil {
+			return Result{}, err
+		}
 	}
 	if err := helperruntime.Activate(request.RuntimeRoot, targetVersion); err != nil {
 		return Result{}, fmt.Errorf("activate target runtime: %w", err)

@@ -18,6 +18,7 @@ import (
 // unsent messages, Workflow cards and the registry machine id.
 func writeTeamsNewCoreStatus(out io.Writer, now time.Time) {
 	_, _ = fmt.Fprintln(out, "\nTeams helper")
+	writeTeamsLaunchdLogLocation(out)
 	if line := teamsStoppedLine(); line != "" {
 		_, _ = fmt.Fprintln(out, line)
 	}
@@ -90,6 +91,7 @@ func printTeamsCoreStatus(out io.Writer, now time.Time) error {
 		_, _ = fmt.Fprintln(out, line)
 	}
 	_, _ = fmt.Fprintln(out, "Teams helper")
+	writeTeamsLaunchdLogLocation(out)
 	_, _ = fmt.Fprintf(out, "Installed version: %s\n", buildVersion())
 	cfg, err := chteams.ResolveAuthConfig("")
 	switch {

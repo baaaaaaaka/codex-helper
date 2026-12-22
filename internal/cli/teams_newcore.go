@@ -310,6 +310,22 @@ func serveTeamsNewCore(ctx context.Context, out, errOut io.Writer, root *rootOpt
 		}
 		return teamsLeaseLostError(err, anchor)
 	}
+	// Check the required local listener before the writer can migrate the
+	// core store. Preserve the startup claim and all normal lease fences.
+	cfgForCodex, err := cfgStore.Load()
+	if err != nil {
+		return err
+	}
+	proxyURL, err := prepareTeamsCodexProxy(runCtx, cfgStore, cfgForCodex, errOut)
+	if err != nil {
+		if runCtx.Err() != nil && holder.Err() != nil && ctx.Err() == nil {
+			return teamsLeaseLostError(holder.Err(), plan.DB)
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
 	path = plan.DB
 	st, err := openTeamsCoreStore(runCtx, holder, filepath.Join(paths.CodexDir, "sessions"), errOut)
 	if err != nil {
@@ -403,7 +419,7 @@ func serveTeamsNewCore(ctx context.Context, out, errOut io.Writer, root *rootOpt
 		return err
 	}
 	server.Args = append(server.Args, extra...)
-	launch, err := newTeamsNewCoreCodexLaunch(runCtx, root, codexBin, errOut)
+	launch, err := newTeamsNewCoreCodexLaunch(runCtx, cfgStore, cfgForCodex, paths, codexBin, proxyURL, errOut)
 	if err != nil {
 		return err
 	}

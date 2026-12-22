@@ -96,6 +96,11 @@ func Launch(version string, args []string) (exitCode int, handled bool, err erro
 	if err != nil {
 		return 0, false, err
 	}
+	versionDir := filepath.Dir(physical)
+	versionsDir := filepath.Dir(versionDir)
+	if filepath.Base(versionsDir) == "versions" && filepath.Base(filepath.Dir(versionsDir)) == ".cxp-runtime" {
+		return 1, true, fmt.Errorf("%w: %s is an immutable runtime; launch the installation entry", ErrBootstrapState, physical)
+	}
 	root := filepath.Join(filepath.Dir(physical), ".cxp-runtime")
 	entry := filepath.Join(filepath.Dir(physical), BinaryName(runtime.GOOS))
 	if boot, bootErr := ReadBoot(root); bootErr == nil {
@@ -211,7 +216,7 @@ func splitVersionPrerelease(version string) (string, string) {
 	return parts[0], parts[1]
 }
 
-func RecoverPrevious(ctx context.Context) (string, error) {
+func RecoverPrevious(ctx context.Context, check func(context.Context, string, string) error) (string, error) {
 	raw, err := executablePath()
 	if err != nil {
 		return "", err
@@ -234,6 +239,9 @@ func RecoverPrevious(ctx context.Context) (string, error) {
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("previous cxp runtime %s is not a regular file", target)
+		}
+		if err := check(ctx, target, previous); err != nil {
+			return err
 		}
 		active, activeErr := ReadActive(root)
 		if activeErr != nil && !errors.Is(activeErr, os.ErrNotExist) {

@@ -43,26 +43,24 @@ type teamsNewCoreCodexLaunch struct {
 	Close func()
 }
 
-func newTeamsNewCoreCodexLaunch(ctx context.Context, root *rootOptions, codexBin string, log io.Writer) (teamsNewCoreCodexLaunch, error) {
-	store, paths, err := newRootStore(root, "")
-	if err != nil {
-		return teamsNewCoreCodexLaunch{}, err
+func prepareTeamsCodexProxy(ctx context.Context, store *config.Store, cfg config.Config, log io.Writer) (string, error) {
+	if !upgradeUsesProxy(cfg) {
+		return "", nil
 	}
-	defer store.Close()
-	cfg, err := store.Load()
+	profile, err := selectProfile(cfg, "")
 	if err != nil {
-		return teamsNewCoreCodexLaunch{}, err
+		return "", err
 	}
+	proxyURL, err := codexAppEnsureProxyURLFn(ctx, store, profile, cfg.Instances, log)
+	if err != nil {
+		return "", fmt.Errorf("cxp proxy for Codex: %w", err)
+	}
+	return proxyURL, nil
+}
+
+func newTeamsNewCoreCodexLaunch(ctx context.Context, store *config.Store, cfg config.Config, paths effectivePaths, codexBin, proxyURL string, log io.Writer) (teamsNewCoreCodexLaunch, error) {
 	environ := setEnvValue(os.Environ(), "CODEX_HOME", paths.CodexDir)
-	proxyURL := ""
-	if upgradeUsesProxy(cfg) {
-		profile, err := selectProfile(cfg, "")
-		if err != nil {
-			return teamsNewCoreCodexLaunch{}, err
-		}
-		if proxyURL, err = codexAppEnsureProxyURLFn(ctx, store, profile, cfg.Instances, log); err != nil {
-			return teamsNewCoreCodexLaunch{}, fmt.Errorf("cxp proxy for Codex: %w", err)
-		}
+	if proxyURL != "" {
 		environ = env.WithProxy(environ, proxyURL)
 	}
 	for _, kv := range teamsCodexChildEnv() {
@@ -77,9 +75,11 @@ func newTeamsNewCoreCodexLaunch(ctx context.Context, root *rootOptions, codexBin
 		environ = setEnvValue(environ, "PATH", pathResult.Path)
 	}
 	if strings.TrimSpace(codexBin) == "" {
-		if codexBin, err = resolveTeamsNewCoreManagedCodex(ctx, store, cfg, codexRuntimeEnvironment(environ, nil, paths.ExecIdentity), paths.ExecIdentity, log); err != nil {
+		resolved, err := resolveTeamsNewCoreManagedCodex(ctx, store, cfg, codexRuntimeEnvironment(environ, nil, paths.ExecIdentity), paths.ExecIdentity, log)
+		if err != nil {
 			return teamsNewCoreCodexLaunch{}, fmt.Errorf("prepare CXP-managed Codex for Teams: %w", err)
 		}
+		codexBin = resolved
 	}
 	bin := codexBin
 	if pathErr == nil {

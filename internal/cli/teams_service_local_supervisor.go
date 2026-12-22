@@ -1676,6 +1676,7 @@ type teamsServiceLocalSupervisorLogWriter struct {
 	path        string
 	file        *os.File
 	atLineStart bool
+	component   string
 }
 
 func openTeamsServiceLocalSupervisorLogWriter(path string) (*teamsServiceLocalSupervisorLogWriter, error) {
@@ -1683,7 +1684,7 @@ func openTeamsServiceLocalSupervisorLogWriter(path string) (*teamsServiceLocalSu
 	if err != nil {
 		return nil, err
 	}
-	return &teamsServiceLocalSupervisorLogWriter{path: path, file: file, atLineStart: true}, nil
+	return &teamsServiceLocalSupervisorLogWriter{path: path, file: file, atLineStart: true, component: "local-supervisor"}, nil
 }
 
 func (w *teamsServiceLocalSupervisorLogWriter) Write(p []byte) (int, error) {
@@ -1701,9 +1702,10 @@ func (w *teamsServiceLocalSupervisorLogWriter) Write(p []byte) (int, error) {
 		if w.atLineStart {
 			fmt.Fprintf(
 				&encoded,
-				"%s pid=%d component=local-supervisor generation=unknown scope=unknown ",
+				"%s pid=%d component=%s generation=unknown scope=unknown ",
 				time.Now().Format(time.RFC3339Nano),
 				os.Getpid(),
+				w.component,
 			)
 			w.atLineStart = false
 		}

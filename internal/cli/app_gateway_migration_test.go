@@ -26,7 +26,7 @@ func TestEnsureCodexAppGatewayURLPreservesHealthyLegacyPort(t *testing.T) {
 
 	var serviceCalls atomic.Int32
 	var startCalls atomic.Int32
-	appGatewayEnsureServiceFn = func(context.Context, *config.Store, config.Profile, appgateway.Registration, string) (bool, error) {
+	appGatewayEnsureServiceFn = func(context.Context, *config.Store, config.Profile, appgateway.Registration, string, bool) (bool, error) {
 		serviceCalls.Add(1)
 		return false, nil
 	}
@@ -127,7 +127,7 @@ func TestEnsureCodexAppGatewayURLAcceptsPendingStableGatewayWithoutDuplicate(t *
 	defer frontend.Close(context.Background())
 	var serviceCalls atomic.Int32
 	var startCalls atomic.Int32
-	appGatewayEnsureServiceFn = func(context.Context, *config.Store, config.Profile, appgateway.Registration, string) (bool, error) {
+	appGatewayEnsureServiceFn = func(context.Context, *config.Store, config.Profile, appgateway.Registration, string, bool) (bool, error) {
 		serviceCalls.Add(1)
 		return false, nil
 	}
@@ -186,7 +186,7 @@ func TestEnsureAppGatewayProcessDoesNotDuplicatePartialServiceInstall(t *testing
 		t.Fatal(err)
 	}
 	var startCalls atomic.Int32
-	appGatewayEnsureServiceFn = func(context.Context, *config.Store, config.Profile, appgateway.Registration, string) (bool, error) {
+	appGatewayEnsureServiceFn = func(context.Context, *config.Store, config.Profile, appgateway.Registration, string, bool) (bool, error) {
 		return true, fmt.Errorf("launcher write failed after task registration")
 	}
 	appGatewayWaitFn = func(context.Context, int, string) error { return nil }
@@ -261,7 +261,7 @@ func resetAppGatewayEnsureHooks(t *testing.T, stateDir string) {
 		appGatewayWaitFn = oldWait
 	})
 	appGatewayRegistryDirFn = func() (string, error) { return stateDir, nil }
-	appGatewayEnsureServiceFn = func(context.Context, *config.Store, config.Profile, appgateway.Registration, string) (bool, error) {
+	appGatewayEnsureServiceFn = func(context.Context, *config.Store, config.Profile, appgateway.Registration, string, bool) (bool, error) {
 		return false, nil
 	}
 	appGatewayStartDetachedFn = func(*config.Store, config.Profile, *appgateway.Registry, appgateway.Registration, string, io.Writer) (*detachedProcess, error) {

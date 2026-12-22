@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Upgrade released binaries in an isolated CI profile, never the runner's install.
 
-The original updater must complete the upgrade without installer intervention.
-The new runtime performs the one-time cutover; legacy rollback is not rearmed.
+Compatible entrypoints must complete the upgrade through the original updater.
+An entrypoint that rolls back confirmed runtimes must be rejected before the installer repairs it.
 All fixtures and download bytes live in one disposable directory.
 """
 import hashlib
@@ -81,16 +81,24 @@ def main():
         raw = b'{"version":6,"minReader":1,"runtimeGeneration":1,"profiles":[{"id":"old-profile","name":"preserved-profile","sshArgs":["-o","BatchMode=yes"]}],"instances":[]}'
         config.write_bytes(raw)
         config.chmod(0o600)
+        runtime = install / ".cxp-runtime"
+        boot_db = runtime / "boot.sqlite"
+        initial_boot = boot_db.read_bytes() if protocol == "2" else None
         if protocol != "2":
             run(entry, "--config", config, "proxy", "list")
         automatic = run(entry, "--config", config, "upgrade", "--repo", repo, "--version", target, "--install-path", entry, check=False)
-        assert automatic.returncode == 0, "original updater failed; manual replacement is not an upgrade"
+        if protocol == "2" and automatic.returncode != 0 and "can roll back a confirmed runtime" in automatic.stdout:
+            assert boot_db.read_bytes() == initial_boot, "rejected upgrade changed the boot selection"
+            assert entry.read_bytes() == previous.read_bytes(), "rejected upgrade replaced the entry"
+            assert config.read_bytes() == raw, "rejected upgrade changed the config"
+            shutil.copy2(current, entry)
+            run(entry, "--cxp-install-bootstrap", "--target", entry)
+        else:
+            assert automatic.returncode == 0, "original updater failed"
         assert target.lstrip("v") in run(entry, "--version").stdout
-        # A normal writable CLI invocation must finish its own migration.
-        # Never copy the candidate or invoke the installer to rescue this test.
+        # A normal writable CLI invocation finishes the one-time database cutover.
         run(entry, "--config", config, "proxy", "prune")
-        runtime = install / ".cxp-runtime"
-        with closing(sqlite3.connect(f"{(runtime / 'boot.sqlite').as_uri()}?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(f"{boot_db.as_uri()}?mode=ro", uri=True)) as db:
             record = db.execute("SELECT protocol,good,previous FROM boot").fetchone()
             assert record[0] == 2 and record[1].lstrip("v") == target.lstrip("v"), record
             if protocol != "2":

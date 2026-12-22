@@ -396,8 +396,8 @@ func TestPerformUpdateDelegatesManagedTransitionToCandidate(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("synthetic candidate uses Python SQLite fixture")
 	}
-	tag := "v0.1.13-rc.36"
-	ver := "0.1.13-rc.36"
+	tag := "v0.1.25-rc.36"
+	ver := "0.1.25-rc.36"
 	asset, err := assetName(ver, runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		t.Fatal(err)
@@ -439,10 +439,10 @@ esac
 	defer server.Close()
 	restore := overrideGitHubBases(server.URL)
 	defer restore()
-	if err := os.WriteFile(entry, []byte("#!/bin/sh\necho 2\n"), 0700); err != nil {
+	if err := os.WriteFile(entry, []byte("#!/bin/sh\ncase \"$1\" in\n--cxp-boot-protocol) echo 2;;\n--version) echo 'codex-proxy version 0.1.25-rc.35';;\n*) exit 2;;\nesac\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := helperruntime.Activate(root, "v0.1.13-rc.35"); err != nil {
+	if err := helperruntime.Activate(root, "v0.1.25-rc.35"); err != nil {
 		t.Fatal(err)
 	}
 	res, err := PerformUpdate(context.Background(), UpdateOptions{

@@ -31,6 +31,20 @@ func Execute() int {
 		return 0
 	}
 	cmd := newRootCmd()
+	if path := inheritedLaunchdLog(); path != "" {
+		// Keep runtime output in a file whose writer can reopen when it rotates.
+		// The inherited launchd file remains available for bootstrap diagnostics.
+		log, err := openTeamsServiceLocalSupervisorLogWriter(path + ".run")
+		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "Error: open service log: %v\n", err)
+		} else {
+			log.component = "launchd"
+			defer log.Close()
+			cmd.SetOut(log)
+			cmd.SetErr(log)
+		}
+	}
+	_ = os.Unsetenv(launchdLogEnv)
 	return exitCodeFor(cmd.Execute())
 }
 

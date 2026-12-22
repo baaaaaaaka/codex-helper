@@ -2,14 +2,19 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
+	"time"
 
+	"github.com/baaaaaaaka/codex-helper/internal/appgateway"
 	"github.com/baaaaaaaka/codex-helper/internal/config"
 	"github.com/baaaaaaaka/codex-helper/internal/helperpath"
+	"github.com/baaaaaaaka/codex-helper/internal/helperruntime"
 )
 
 const detachedContractChildEnv = "CODEX_HELPER_DETACHED_CONTRACT_CHILD"
@@ -86,6 +91,54 @@ func TestAppProxyLaunchConfiguresDetachedCommand(t *testing.T) {
 		t.Fatalf("start app proxy daemon: %v", err)
 	}
 	assertDetachedCommandConfigured(t, launched)
+}
+
+func TestAppGatewayDetachedStartsThroughCleanEntry(t *testing.T) {
+	if os.Getenv(detachedContractChildEnv) == "gateway" {
+		os.Exit(0)
+	}
+	lockCLITestHooks(t)
+	dir := t.TempDir()
+	entry := filepath.Join(dir, helperruntime.BinaryName(runtime.GOOS))
+	if err := os.WriteFile(entry, []byte("unused fixture entry"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(helperruntime.EnvRuntime, "1")
+	t.Setenv(helperruntime.EnvRuntimeRoot, filepath.Join(dir, ".cxp-runtime"))
+	t.Setenv(helperruntime.EnvRuntimeVersion, "v1.0.0")
+	t.Setenv(helperruntime.EnvEntryPath, entry)
+	t.Setenv(helperruntime.EnvDisable, "1")
+	resolved, err := filepath.EvalSymlinks(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := helperpath.RawExecutable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newTempStore(t)
+	profile := config.Profile{ID: "p1"}
+	wantArgs := appgateway.ServiceSpec{ConfigPath: store.Path(), ProfileID: profile.ID, StateDir: dir}.Args()
+	previous := proxyCommand
+	t.Cleanup(func() { proxyCommand = previous })
+	proxyCommand = func(path string, args ...string) *exec.Cmd {
+		if path != resolved || !slices.Equal(args, wantArgs) {
+			t.Fatalf("Gateway invocation = %s %v, want %s %v", path, args, resolved, wantArgs)
+		}
+		cmd := exec.Command(exe, "-test.run=^TestAppGatewayDetachedStartsThroughCleanEntry$")
+		cmd.Env = append(os.Environ(), detachedContractChildEnv+"=gateway")
+		return cmd
+	}
+	proc, err := startAppGatewayDetached(store, profile, nil, appgateway.Registration{}, dir, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proc.wait(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(proc.cmd.Env, helperruntime.LauncherEnvironment(proc.cmd.Env)) {
+		t.Fatal("Gateway inherited runtime-only environment")
+	}
 }
 
 func configureDetachedContractStablePathForWindows(t *testing.T) {

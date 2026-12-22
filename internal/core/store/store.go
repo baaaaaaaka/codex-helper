@@ -83,6 +83,10 @@ type Options struct {
 	// verifies it.
 	Lease Lease
 
+	// WithSchemaMigration optionally wraps creation or schema migration.
+	// It is called only when the version will change.
+	WithSchemaMigration func(func() error) error
+
 	// Exclusive forces the network-filesystem mode (one connection,
 	// locking_mode=EXCLUSIVE) on any filesystem. Production leaves it
 	// unset: the mode follows the filesystem. The engine's tests set it,
@@ -124,11 +128,12 @@ type Store struct {
 	pid  func(int) bool
 	gen  int64
 
-	lease           sync.Mutex // guards beat and fenced; held by Heartbeat, Fence, Acquire, Release
-	beat            time.Time  // start of the last successful heartbeat or acquire
-	fenced          bool       // a heartbeat found a newer generation
-	ls              Lease      // the owner lease (nil: the owner row's heartbeat)
-	requireExisting bool
+	lease               sync.Mutex // guards beat and fenced; held by Heartbeat, Fence, Acquire, Release
+	beat                time.Time  // start of the last successful heartbeat or acquire
+	fenced              bool       // a heartbeat found a newer generation
+	ls                  Lease      // the owner lease (nil: the owner row's heartbeat)
+	requireExisting     bool
+	withSchemaMigration func(func() error) error
 
 	changed chan struct{} // signalled after each commit (Changes)
 }
@@ -262,7 +267,7 @@ func (c exclusiveConnector) Driver() driver.Driver { return c.drv }
 // holds it (the lease) and closes it at once. A helper that starts
 // meanwhile waits for it (openLockWait).
 func OpenWith(path string, opt Options) (*Store, error) {
-	s := &Store{path: path, now: opt.Now, pid: opt.PIDAlive, ls: opt.Lease, requireExisting: opt.RequireExisting, changed: make(chan struct{}, 1)}
+	s := &Store{path: path, now: opt.Now, pid: opt.PIDAlive, ls: opt.Lease, requireExisting: opt.RequireExisting, withSchemaMigration: opt.WithSchemaMigration, changed: make(chan struct{}, 1)}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -416,6 +421,37 @@ func (s *Store) prepare(fresh, exclusive bool) error {
 	return s.migrate(ctx)
 }
 
+// ReadSchemaVersion reads the committed schema, including a WAL when present.
+// The caller must own or be allowed to read this store on the current host.
+func ReadSchemaVersion(ctx context.Context, path string) (int, error) {
+	if _, err := os.Stat(path); err != nil {
+		return 0, err
+	}
+	source := dsn(path, true)
+	if _, err := os.Stat(path + "-wal"); errors.Is(err, os.ErrNotExist) {
+		source += "&immutable=1"
+	}
+	db, err := sql.Open("sqlite", source)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	var app, version int
+	if err := db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); err != nil {
+		return 0, err
+	}
+	if app != ApplicationID {
+		return 0, fmt.Errorf("%w: application_id %#x", ErrUnknownVersion, app)
+	}
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return 0, err
+	}
+	if version < 1 {
+		return 0, fmt.Errorf("%w: user_version %d", ErrUnknownVersion, version)
+	}
+	return version, nil
+}
+
 func checkVersion(db *sql.DB, allowOlder bool) error {
 	var app, ver int64
 	if err := db.QueryRow("PRAGMA application_id").Scan(&app); err != nil {
@@ -462,6 +498,16 @@ func (s *Store) migrate(ctx context.Context) error {
 	if ver > SchemaVersion {
 		return fmt.Errorf("%w: user_version %d (this build understands %d)", ErrUnknownVersion, ver, SchemaVersion)
 	}
+	if ver == SchemaVersion {
+		return nil
+	}
+	if s.withSchemaMigration != nil {
+		return s.withSchemaMigration(func() error { return s.migrateFrom(ctx, ver) })
+	}
+	return s.migrateFrom(ctx, ver)
+}
+
+func (s *Store) migrateFrom(ctx context.Context, ver int64) error {
 	for v := ver; v < SchemaVersion; v++ {
 		tx, err := s.w.BeginTx(ctx, nil)
 		if err != nil {

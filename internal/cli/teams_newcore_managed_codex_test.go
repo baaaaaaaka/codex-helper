@@ -79,12 +79,30 @@ func newManagedCodexLaunchFixture(t *testing.T, withManaged bool) managedCodexLa
 	return f
 }
 
+func newTeamsCodexLaunchForTest(t *testing.T, ctx context.Context, root *rootOptions, binary string, log io.Writer) (teamsNewCoreCodexLaunch, error) {
+	t.Helper()
+	store, paths, err := newRootStore(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cfg, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyURL, err := prepareTeamsCodexProxy(ctx, store, cfg, log)
+	if err != nil {
+		return teamsNewCoreCodexLaunch{}, err
+	}
+	return newTeamsNewCoreCodexLaunch(ctx, store, cfg, paths, binary, proxyURL, log)
+}
+
 // Without --codex-path the app-servers run the CXP-managed Codex, not the
 // `codex` first on PATH, and it is the binary the Teams upgrade targets.
 func TestTeamsNewCoreLaunchPrefersManagedCodexOverPATH(t *testing.T) {
 	f := newManagedCodexLaunchFixture(t, true)
 	root := &rootOptions{configPath: f.store.Path()}
-	launch, err := newTeamsNewCoreCodexLaunch(context.Background(), root, "", io.Discard)
+	launch, err := newTeamsCodexLaunchForTest(t, context.Background(), root, "", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +130,7 @@ func TestTeamsNewCoreLaunchPrefersManagedCodexOverPATH(t *testing.T) {
 // An explicit --codex-path still wins over the managed install.
 func TestTeamsNewCoreLaunchExplicitCodexPathWins(t *testing.T) {
 	f := newManagedCodexLaunchFixture(t, true)
-	launch, err := newTeamsNewCoreCodexLaunch(context.Background(), &rootOptions{configPath: f.store.Path()}, f.global, io.Discard)
+	launch, err := newTeamsCodexLaunchForTest(t, context.Background(), &rootOptions{configPath: f.store.Path()}, f.global, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +152,7 @@ func TestTeamsNewCoreLaunchInstallsManagedCodexWhenMissing(t *testing.T) {
 		got = opts
 		return f.managed, nil
 	}
-	launch, err := newTeamsNewCoreCodexLaunch(context.Background(), &rootOptions{configPath: f.store.Path()}, "", io.Discard)
+	launch, err := newTeamsCodexLaunchForTest(t, context.Background(), &rootOptions{configPath: f.store.Path()}, "", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -72,6 +72,7 @@ func handleUpdateAndRestart(ctx context.Context, cmd *cobra.Command) error {
 	err = withTeamsHelperUpgradeInstallLock(ctx, installPath, func() error {
 		var updateErr error
 		res, updateErr = performUpdate(ctx, update.UpdateOptions{
+			CheckDowngrade: CheckTeamsRuntimeRecovery,
 			Repo:           "",
 			Version:        "latest",
 			InstallPath:    installPath,

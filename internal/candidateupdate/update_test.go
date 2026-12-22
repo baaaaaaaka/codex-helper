@@ -18,11 +18,19 @@ import (
 	"github.com/baaaaaaaka/codex-helper/internal/updatestate"
 )
 
+func applyWithoutStoreCheck(ctx context.Context, request Context, version string) (Result, error) {
+	return apply(ctx, request, version, nil)
+}
+
+func reconcileWithoutStoreCheck(request Context, source string) (Result, error) {
+	return reconcileLocked(context.Background(), request, source, nil)
+}
+
 func TestApplyRejectsCandidateHashMismatchBeforeWritingState(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, ".cxp-runtime")
 	entry := filepath.Join(dir, helperruntime.BinaryName(runtime.GOOS))
-	_, err := Apply(context.Background(), Context{
+	_, err := applyWithoutStoreCheck(context.Background(), Context{
 		Schema:          ProtocolVersion,
 		CandidateSHA256: strings.Repeat("0", 64),
 		TargetVersion:   "v9.8.7",
@@ -65,7 +73,7 @@ func TestApplyVerificationFailureLeavesEntryAndDefaultUntouched(t *testing.T) {
 	old := candidateExecutablePath
 	candidateExecutablePath = func() (string, error) { return candidate, nil }
 	t.Cleanup(func() { candidateExecutablePath = old })
-	_, err = Apply(context.Background(), Context{Schema: ProtocolVersion, CandidateSHA256: hash, SourceVersion: "v1.0.0", TargetVersion: "v2.0.0", RuntimeRoot: root, EntryPath: entry, RecordPath: filepath.Join(dir, "install.json"), RequestID: "bad-version"}, "v2.0.0")
+	_, err = applyWithoutStoreCheck(context.Background(), Context{Schema: ProtocolVersion, CandidateSHA256: hash, SourceVersion: "v1.0.0", TargetVersion: "v2.0.0", RuntimeRoot: root, EntryPath: entry, RecordPath: filepath.Join(dir, "install.json"), RequestID: "bad-version"}, "v2.0.0")
 	if err == nil {
 		t.Fatal("mismatched immutable runtime accepted")
 	}
@@ -90,12 +98,12 @@ func TestApplyVerifiesPublishedRuntimeInsteadOfStableEntry(t *testing.T) {
 	entry := filepath.Join(dir, helperruntime.BinaryName(runtime.GOOS))
 	oldRuntime := filepath.Join(dir, "old-runtime")
 	candidate := filepath.Join(dir, "candidate-runtime")
-	writeVersionScript(t, oldRuntime, "0.1.14")
-	writeVersionScript(t, candidate, "0.1.14-rc.20")
-	if _, err := helperruntime.InstallVersion(root, oldRuntime, "v0.1.14", runtime.GOOS, false); err != nil {
+	writeVersionScript(t, oldRuntime, "0.1.24")
+	writeVersionScript(t, candidate, "0.1.24-rc.14")
+	if _, err := helperruntime.InstallVersion(root, oldRuntime, "v0.1.24", runtime.GOOS, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := helperruntime.Activate(root, "v0.1.14"); err != nil {
+	if err := helperruntime.Activate(root, "v0.1.24"); err != nil {
 		t.Fatal(err)
 	}
 	oldEntry, err := os.ReadFile(oldRuntime)
@@ -120,33 +128,33 @@ func TestApplyVerifiesPublishedRuntimeInsteadOfStableEntry(t *testing.T) {
 	// the newly published immutable runtime instead of rejecting its version
 	// because the preserved launcher reports the old stable version.
 
-	result, err := Apply(context.Background(), Context{
+	result, err := applyWithoutStoreCheck(context.Background(), Context{
 		Schema:          ProtocolVersion,
 		CandidateSHA256: candidateHash,
-		SourceVersion:   "v0.1.14",
-		TargetVersion:   "0.1.14-rc.20",
+		SourceVersion:   "v0.1.24",
+		TargetVersion:   "0.1.24-rc.14",
 		RuntimeRoot:     root,
 		EntryPath:       entry,
 		RecordPath:      filepath.Join(dir, "install.json"),
-		RequestID:       "split-entry-rc20",
-	}, "v0.1.14-rc.20")
+		RequestID:       "split-entry-rc14",
+	}, "v0.1.24-rc.14")
 	if err != nil {
 		t.Fatalf("Apply split-entry update: %v", err)
 	}
-	wantRuntime := helperruntime.VersionPath(root, "v0.1.14-rc.20", runtime.GOOS)
-	if result.RuntimePath != wantRuntime || result.Version != "0.1.14-rc.20" {
+	wantRuntime := helperruntime.VersionPath(root, "v0.1.24-rc.14", runtime.GOOS)
+	if result.RuntimePath != wantRuntime || result.Version != "0.1.24-rc.14" {
 		t.Fatalf("result = %#v, want runtime %q", result, wantRuntime)
 	}
-	if active, readErr := helperruntime.ReadActive(root); readErr != nil || active != "v0.1.14-rc.20" {
+	if active, readErr := helperruntime.ReadActive(root); readErr != nil || active != "v0.1.24-rc.14" {
 		t.Fatalf("active = %q, %v", active, readErr)
 	}
-	if err := verifyImmutableRuntime(context.Background(), result.RuntimePath, "0.1.14-rc.20"); err != nil {
+	if err := verifyImmutableRuntime(context.Background(), result.RuntimePath, "0.1.24-rc.14"); err != nil {
 		t.Fatalf("published immutable runtime verification: %v", err)
 	}
 	// The preserved stable entry is deliberately still the old physical
 	// launcher. Its output must not participate in candidate-owned success.
 	out, err := exec.Command(entry, "--version").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "0.1.14") || strings.Contains(string(out), "rc.20") {
+	if err != nil || !strings.Contains(string(out), "0.1.24") || strings.Contains(string(out), "rc.14") {
 		t.Fatalf("preserved stable entry output = %q, %v", out, err)
 	}
 }
@@ -177,7 +185,7 @@ func TestSafeBootManualApplyPreservesBootstrapAndUsesSingleRecord(t *testing.T) 
 	old := candidateExecutablePath
 	candidateExecutablePath = func() (string, error) { return candidate, nil }
 	t.Cleanup(func() { candidateExecutablePath = old })
-	_, err := Apply(context.Background(), Context{Schema: 1, CandidateSHA256: hash, SourceVersion: "v1.0.0", TargetVersion: "v2.0.0", RuntimeRoot: root, EntryPath: entry, RecordPath: filepath.Join(dir, "install.json"), RequestID: "safe-manual"}, "v2.0.0")
+	_, err := applyWithoutStoreCheck(context.Background(), Context{Schema: 1, CandidateSHA256: hash, SourceVersion: "v1.0.0", TargetVersion: "v2.0.0", RuntimeRoot: root, EntryPath: entry, RecordPath: filepath.Join(dir, "install.json"), RequestID: "safe-manual"}, "v2.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +283,7 @@ func TestHandleInternalCommandAppliesCurrentCandidate(t *testing.T) {
 		"--protocol=2",
 		"--state-db=" + contextPath,
 		"--request-id=" + request.RequestID,
-	}, "v9.8.7", &stdout, &stderr)
+	}, "v9.8.7", &stdout, &stderr, nil)
 	if !handled || code != 0 {
 		t.Fatalf("handled=%v code=%d stderr=%q", handled, code, stderr.String())
 	}
@@ -318,7 +326,7 @@ func TestReconcileInstallIsIdempotentAndTracksPrevious(t *testing.T) {
 		RequestID:       "request-v1",
 	}
 	if err := helperruntime.WithRootLock(context.Background(), root, func() error {
-		_, err := reconcileLocked(req1, v1)
+		_, err := reconcileWithoutStoreCheck(req1, v1)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -349,7 +357,7 @@ func TestReconcileInstallIsIdempotentAndTracksPrevious(t *testing.T) {
 	}
 	apply := func(source string) error {
 		return helperruntime.WithRootLock(context.Background(), root, func() error {
-			_, err := reconcileLocked(req2, source)
+			_, err := reconcileWithoutStoreCheck(req2, source)
 			return err
 		})
 	}
@@ -414,7 +422,7 @@ func TestReconcilePreservesBootstrapAndShim(t *testing.T) {
 		RequestID:       "managed-entry-refresh",
 	}
 	if err := helperruntime.WithRootLock(context.Background(), root, func() error {
-		_, err := reconcileLocked(request, candidate)
+		_, err := reconcileWithoutStoreCheck(request, candidate)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -463,7 +471,7 @@ func TestReconcilePreservesBootstrap(t *testing.T) {
 		RequestID:       "managed-entry-refresh-regular",
 	}
 	if err := helperruntime.WithRootLock(context.Background(), root, func() error {
-		_, err := reconcileLocked(request, candidate)
+		_, err := reconcileWithoutStoreCheck(request, candidate)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -496,7 +504,7 @@ func TestReconcileRequiresPresentBootstrapBeforeActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = helperruntime.WithRootLock(context.Background(), root, func() error {
-		_, err := reconcileLocked(Context{
+		_, err := reconcileWithoutStoreCheck(Context{
 			Schema:          ProtocolVersion,
 			CandidateSHA256: candidateHash,
 			SourceVersion:   "v0.1.14",
@@ -548,7 +556,7 @@ func TestReconcileRejectsStaleSourceAfterConcurrentActivation(t *testing.T) {
 		RequestID:       "stale-source",
 	}
 	err = helperruntime.WithRootLock(context.Background(), root, func() error {
-		_, reconcileErr := reconcileLocked(request, candidate)
+		_, reconcileErr := reconcileWithoutStoreCheck(request, candidate)
 		return reconcileErr
 	})
 	if err == nil || !strings.Contains(err.Error(), "active runtime changed") {
@@ -585,7 +593,7 @@ func TestReconcileRejectsDisappearedSourceRuntime(t *testing.T) {
 		RequestID:       "missing-source",
 	}
 	err = helperruntime.WithRootLock(context.Background(), root, func() error {
-		_, reconcileErr := reconcileLocked(request, candidate)
+		_, reconcileErr := reconcileWithoutStoreCheck(request, candidate)
 		return reconcileErr
 	})
 	if err == nil || !errors.Is(err, helperruntime.ErrBootstrapState) {

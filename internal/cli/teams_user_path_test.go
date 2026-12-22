@@ -320,7 +320,7 @@ esac
 	if err := store.Save(config.Config{Version: config.CurrentVersion, RuntimeGeneration: currentRuntimeGeneration}); err != nil {
 		t.Fatal(err)
 	}
-	launch, err := newTeamsNewCoreCodexLaunch(context.Background(), &rootOptions{configPath: store.Path()}, codexPath, io.Discard)
+	launch, err := newTeamsCodexLaunchForTest(t, context.Background(), &rootOptions{configPath: store.Path()}, codexPath, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

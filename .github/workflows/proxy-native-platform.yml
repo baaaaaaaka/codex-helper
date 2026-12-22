@@ -63,6 +63,10 @@ jobs:
           go test -p=1 ./internal/hoststate -count=5 -v
           go test -p=1 ./internal/proxysupervisor ./internal/localproxy ./internal/stack ./internal/ssh -count=5 -run 'Test(Render|NativeSupervisorDefinitionLint|GenerationRouterDrainRejectsLateDialAfterForcedClose|HTTPProxyChainMatrix|HTTPProxyDNSAlias|ProxyHopHeaderParsing|HTTPProxyRealSocketFaultRelay|HTTPProxyRepeatedStartCloseResourceBudget|HTTPProxyHealthProbeIsSingleFlightAndCached|HTTPProxyBackendDeadlineNotifiesWhenRequestContextIsLive|HTTPProxyCloseClosesActiveHijackedTunnels|Monitor|SuspendDoesNotConsumeRecoveryBudgetAfterTunnelExit|WakeWaitsForHostBeforeCreatingCandidate|ProbeGapDetectedStripsMonotonicClock|TunnelExitAfterWallClockGapWaitsForHostBeforeRecovery|RequestFailureGate|ClassifyRequestFailure|NotifyNetworkResume|TunnelStopTerminatesProcessGroupDescendants|TunnelProcessJobObject)' -v
           go test -p=1 ./internal/cli -count=1 -run '^Test(DetachedDaemonSurvivesParentSessionHangup|ProxyStartBackgroundConfiguresDetachedCommand|AppProxyLaunchConfiguresDetachedCommand|ModelAdapterLaunchConfiguresDetachedCommand)$' -v -timeout=60s
+      - name: Reload a stale App Gateway LaunchAgent in an isolated fixture
+        env:
+          CXP_TEST_NATIVE_APP_GATEWAY: "1"
+        run: go test ./internal/cli -run '^TestAppGatewayNativeLaunchdReloadsAlreadyWrittenPlist$' -count=1 -v -timeout=60s
 
   windows-native:
     name: Windows native proxy validation

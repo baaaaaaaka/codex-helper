@@ -2,15 +2,20 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/baaaaaaaka/codex-helper/internal/config"
 	"github.com/baaaaaaaka/codex-helper/internal/core/lease"
 	"github.com/baaaaaaaka/codex-helper/internal/core/migrate"
+	corestore "github.com/baaaaaaaka/codex-helper/internal/core/store"
 	"github.com/gofrs/flock"
 )
 
@@ -375,5 +380,55 @@ func TestTeamsCoreStorePreparationAfterMigrationBeforeActivation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTeamsGatewayFailureLeavesCoreSchemaUnchanged(t *testing.T) {
+	lockCLITestHooks(t)
+	t.Setenv("CODEX_HELPER_TEAMS_SERVICE", "")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "core.sqlite")
+	st, err := corestore.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := corestore.SchemaVersion - 1
+	_, err = db.Exec(fmt.Sprintf("PRAGMA user_version = %d", previous))
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.NewStore(filepath.Join(dir, "config.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	enabled := true
+	if err := store.Save(config.Config{ProxyEnabled: &enabled, Profiles: []config.Profile{{ID: "gateway-test", Name: "gateway-test"}}}); err != nil {
+		t.Fatal(err)
+	}
+	unavailable := errors.New("fixture Gateway failed to start")
+	original := codexAppEnsureProxyURLFn
+	codexAppEnsureProxyURLFn = func(context.Context, *config.Store, config.Profile, []config.Instance, io.Writer) (string, error) {
+		return "", unavailable
+	}
+	t.Cleanup(func() { codexAppEnsureProxyURLFn = original })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = serveTeamsNewCore(ctx, io.Discard, io.Discard, &rootOptions{}, teamsNewCoreOptions{}, nil, store, effectivePaths{CodexDir: dir}, path, "fixture-host")
+	if !errors.Is(err, unavailable) {
+		t.Fatalf("startup = %v, want Gateway failure", err)
+	}
+	if got, err := corestore.ReadSchemaVersion(ctx, path); err != nil || got != previous {
+		t.Fatalf("schema after Gateway failure = %d, %v; want %d", got, err, previous)
 	}
 }

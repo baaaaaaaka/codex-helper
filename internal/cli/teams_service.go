@@ -1061,6 +1061,7 @@ type teamsServiceSpec struct {
 	Executable                  string
 	WorkingDir                  string
 	Environment                 map[string]string
+	LaunchdLogPath              string
 	WindowsTaskLauncherPath     string
 	WindowsWatchdogLauncherPath string
 }
@@ -1697,7 +1698,15 @@ func (b teamsServiceLaunchAgentBackend) Install(_ context.Context, spec teamsSer
 	if err := os.MkdirAll(filepath.Dir(plistPath), 0o700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(plistPath, []byte(buildTeamsServiceLaunchAgentPlist(spec)), 0o600); err != nil {
+	logPath, err := teamsLaunchdLogPath()
+	if err != nil {
+		return "", err
+	}
+	if err := prepareLaunchdLog(logPath); err != nil {
+		return "", err
+	}
+	spec.LaunchdLogPath = logPath
+	if err := writeAppGatewayPrivateFile(plistPath, []byte(buildTeamsServiceLaunchAgentPlist(spec)), 0o600); err != nil {
 		return "", err
 	}
 	watchdogPath, err := teamsServiceLaunchAgentWatchdogPath()
@@ -1776,7 +1785,7 @@ func (b teamsServiceLaunchAgentBackend) Run(ctx context.Context, action string) 
 		main, err := teamsServiceRunLaunchctl(ctx, "bootout", teamsServiceLaunchctlServiceTarget())
 		return appendLaunchctlOutput(watchdog, main), err
 	case "restart":
-		main, err := teamsServiceRunLaunchctl(ctx, "kickstart", "-k", teamsServiceLaunchctlServiceTarget())
+		main, err := b.reloadPrimary(ctx)
 		watchdog, watchdogErr := teamsServiceRunLaunchctl(ctx, "kickstart", "-k", teamsServiceLaunchctlWatchdogTarget())
 		if watchdogErr != nil {
 			watchdog = nil
@@ -1824,6 +1833,25 @@ func (b teamsServiceLaunchAgentBackend) RunPrimary(ctx context.Context, action s
 	default:
 		return nil, fmt.Errorf("unsupported primary Teams service action for LaunchAgent: %s", action)
 	}
+}
+
+// An explicit service restart applies the on-disk definition. Watchdog
+// restarts keep using the already registered definition through RunPrimary.
+func (b teamsServiceLaunchAgentBackend) reloadPrimary(ctx context.Context) ([]byte, error) {
+	path, err := b.Path()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	target := teamsServiceLaunchctlServiceTarget()
+	if _, err := teamsServiceRunLaunchctl(ctx, "print", target); err == nil {
+		if data, err := teamsServiceRunLaunchctl(ctx, "bootout", target); err != nil {
+			return data, err
+		}
+	}
+	return teamsServiceRunLaunchctl(ctx, "bootstrap", teamsServiceLaunchctlUserTarget(), path)
 }
 
 type teamsServiceWindowsTaskBackend struct{}
@@ -3658,7 +3686,14 @@ func buildTeamsServiceLaunchAgentPlist(spec teamsServiceSpec) string {
 	b.WriteString("\t<key>KeepAlive</key>\n\t<dict>\n")
 	b.WriteString("\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n")
 	b.WriteString("\t</dict>\n")
+	if spec.LaunchdLogPath != "" {
+		b.WriteString("\t<key>StandardOutPath</key>\n\t<string>" + xmlEscape(spec.LaunchdLogPath) + "</string>\n")
+		b.WriteString("\t<key>StandardErrorPath</key>\n\t<string>" + xmlEscape(spec.LaunchdLogPath) + "</string>\n")
+	}
 	b.WriteString("\t<key>EnvironmentVariables</key>\n\t<dict>\n")
+	if spec.LaunchdLogPath != "" {
+		b.WriteString("\t\t<key>" + launchdLogEnv + "</key>\n\t\t<string>" + xmlEscape(spec.LaunchdLogPath) + "</string>\n")
+	}
 	for _, key := range sortedEnvironmentKeys(spec.Environment) {
 		b.WriteString("\t\t<key>" + xmlEscape(key) + "</key>\n\t\t<string>" + xmlEscape(spec.Environment[key]) + "</string>\n")
 	}

@@ -16,11 +16,12 @@ import urllib.request
 
 COMMIT = "27a1c281395d7fdf86217fa5423ee4ece1a73a60"  # v0.1.22-rc.96
 NATIVE_COMMIT = "b1cd1dd5b82fc333f555dc0544b7a5bb75e2f56e"  # v0.1.22-rc.104
+SAFE_NATIVE_COMMIT = "4fe7a9863e1aacf5ca4c0b9ffa6efce7699cc839"  # v0.1.23-rc.44
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--scratch", required=True)
-    parser.add_argument("--baseline", choices=("legacy", "native", "pre-protocol"), default="legacy")
+    parser.add_argument("--baseline", choices=("legacy", "native", "safe-native", "pre-protocol"), default="legacy")
     parser.add_argument("--archive", default="")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
@@ -40,8 +41,12 @@ def main():
             raise RuntimeError("pre-protocol release fixture checksum mismatch")
         print(binary, flush=True)
         return
-    commit, label = (COMMIT, "rc96") if args.baseline == "legacy" else (NATIVE_COMMIT, "rc104")
-    archive_path = args.archive or os.environ.get("CXP_LEGACY_ARCHIVE" if args.baseline == "legacy" else "CXP_NATIVE_ARCHIVE", "")
+    commit, label, version, archive_env = {
+        "legacy": (COMMIT, "rc96", "v0.1.22-rc.96", "CXP_LEGACY_ARCHIVE"),
+        "native": (NATIVE_COMMIT, "rc104", "v0.1.22-rc.104", "CXP_NATIVE_ARCHIVE"),
+        "safe-native": (SAFE_NATIVE_COMMIT, "safe-native", "v0.1.23-rc.44", "CXP_SAFE_NATIVE_ARCHIVE"),
+    }[args.baseline]
+    archive_path = args.archive or os.environ.get(archive_env, "")
     source = scratch / (label + "-source")
     source.mkdir(parents=True)
     # Prefer the exact local object (offline development), otherwise GitHub's
@@ -70,7 +75,6 @@ def main():
                 archive.extract(item, source)
     shutil.copyfile(repo / "internal/candidateupdate/testdata/legacy_release_transport.go", source / "cmd/codex-proxy/upgrade_fixture.go")
     binary = scratch / (label + (".exe" if os.name == "nt" else ""))
-    version = "v0.1.22-rc." + label[2:]
     subprocess.run(["go", "build", "-trimpath", "-ldflags", "-X github.com/baaaaaaaka/codex-helper/internal/cli.version=" + version, "-o", str(binary), "./cmd/codex-proxy"], cwd=source, check=True)
     print(binary, flush=True)
 

@@ -223,8 +223,12 @@ class CIHelperScriptTests(unittest.TestCase):
         self.assertIn('"proxy", "list"', script)
         self.assertIn('automatic.returncode == 0', script)
         after_update = script.split('automatic = run(', 1)[1]
-        self.assertNotIn('shutil.copy2(current, entry)', after_update)
-        self.assertNotIn('run(entry, "--cxp-install-bootstrap"', after_update)
+        repair, compatible = after_update.split("        else:", 1)
+        self.assertIn('"can roll back a confirmed runtime" in automatic.stdout', repair)
+        self.assertIn("boot_db.read_bytes() == initial_boot", repair)
+        self.assertIn('run(entry, "--cxp-install-bootstrap"', repair)
+        self.assertNotIn('shutil.copy2(current, entry)', compatible)
+        self.assertNotIn('run(entry, "--cxp-install-bootstrap"', compatible)
 
     def test_historical_updater_runs_before_publication_on_every_native_os(self) -> None:
         ci = (WORKFLOW_DIR / "ci.yml").read_text(encoding="utf-8")
