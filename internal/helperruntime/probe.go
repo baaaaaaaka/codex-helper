@@ -73,13 +73,23 @@ func (b *probeOutput) Write(p []byte) (int, error) {
 // Even a broken --version probe must not exhaust a live TUI's memory or leave
 // descendants behind. The executable has already passed download verification.
 func ProbeExecutable(ctx context.Context, path string, args []string, timeout time.Duration) ([]byte, error) {
+	env := append(LauncherEnvironment(os.Environ()), EnvDisable+"=1", EnvProbeProtocol+"="+strconv.Itoa(BootProtocol))
+	return probeExecutable(ctx, path, args, env, timeout)
+}
+
+// ProbeFreshEntry checks what a new invocation of an entry actually loads.
+func ProbeFreshEntry(ctx context.Context, path string) ([]byte, error) {
+	return probeExecutable(ctx, path, []string{"--version"}, LauncherEnvironment(os.Environ()), 0)
+}
+
+func probeExecutable(ctx context.Context, path string, args, env []string, timeout time.Duration) ([]byte, error) {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Env = append(LauncherEnvironment(os.Environ()), EnvDisable+"=1", EnvProbeProtocol+"="+strconv.Itoa(BootProtocol))
+	cmd.Env = env
 	cmd.WaitDelay = 500 * time.Millisecond
 	var output probeOutput
 	cmd.Stdout, cmd.Stderr = &output, &output

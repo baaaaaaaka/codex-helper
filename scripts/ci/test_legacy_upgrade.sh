@@ -22,4 +22,8 @@ if [[ "${OS:-}" == Windows_NT ]]; then
 fi
 selected="$(go test -tags cxp_boot_e2e ./internal/candidateupdate -list '^TestCandidateLegacy')"
 [[ "$(grep -c '^TestCandidateLegacy' <<<"$selected")" -ge 2 ]] || { echo 'legacy upgrade tests not selected' >&2; exit 1; }
-go test -tags cxp_boot_e2e ./internal/candidateupdate -run '^TestCandidateLegacy' -count=1 -timeout=5m -v
+go test -tags cxp_boot_e2e ./internal/candidateupdate -run '^TestCandidateLegacy' -count=1 -timeout=5m -v | tee "$scratch/legacy-upgrade.log"
+grep -q '^--- PASS: TestCandidateLegacyRefreshesUnsafeNativeBootstrap ' "$scratch/legacy-upgrade.log" || {
+  echo 'unsafe native bootstrap refresh test did not pass' >&2
+  exit 1
+}

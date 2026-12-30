@@ -1,7 +1,7 @@
 # Quiet TUI updates and safe startup
 
-The installed full CLI is a stable bootstrap. Automatic updates never replace
-it. Once boot state exists, its embedded CLI is not a fallback runtime. Runtime
+The installed full CLI is a stable bootstrap. Background TUI updates only stage
+runtime versions. Once boot state exists, its embedded CLI is not a fallback runtime. Runtime
 versions are immutable files below the adjacent
 `.cxp-runtime/versions/` directory. Source builds with an unknown version and
 unmanaged invocations do not start the automatic worker.
@@ -75,14 +75,20 @@ Windows kill-on-close rule so ordinary detached terminal lifetimes stay intact.
 
 ## Deploying the confirmed-runtime rollback fix
 
-The dispatch policy belongs to the physical bootstrap, not just the selected
-runtime. A runtime-only `cxp upgrade` or background TUI update preserves that
-bootstrap and cannot repair an older dispatcher's policy. Deploy this fix using
-the platform installer with the fixed release: it replaces the physical entry
-and invokes `--cxp-install-bootstrap --target <installed-entry>`. Do not edit
-boot records or downgrade a Teams database to work around the old policy.
-Existing windows keep their running executable. Teams helper lifecycle changes
-must be requested separately through its control chat.
+The physical bootstrap owns dispatch. Candidate-owned CLI and Teams upgrades
+refresh a recognized bootstrap older than v0.1.23-rc.44 when both binaries
+support the native boot protocol and the candidate supports entry refresh.
+Before replacing the entry, the candidate validates the current selection and
+checks that the staged entry starts the current confirmed runtime. It publishes
+the new entry before selecting the target runtime. An interrupted update can
+therefore leave a refreshed entry loading the old runtime until the next retry.
+
+Background TUI updates only stage runtime candidates. The platform installer
+can refresh an entry when an older updater refuses the handoff. In particular,
+v0.1.26-rc.15 rejects an unsafe entry before it invokes the downloaded
+candidate. If Windows keeps the entry image mapped, replacement can fail before
+the target is activated. Retry once the entry is available, or use the
+platform installer. Existing windows keep their running executable.
 
 The regression gate reinstalls over a pinned historical native bootstrap and
 checks that an invalid profile leaves the new confirmed version selected.
@@ -104,7 +110,7 @@ created. Supported historical launchers cross the protocol boundary through the
 migration adapter, which transfers startup ownership before native state writes
 and replaces the physical launcher once its old image is released. Incompatible
 legacy rollback targets are not retained. Old writers finish before business-state migration.
-Safe candidate-owned upgrades preserve that bootstrap and reject candidates
+Candidate-owned upgrades preserve a compatible bootstrap and reject candidates
 that lack the boot protocol.
 
 Static metadata has no renewal deadline. A user returning after a long offline

@@ -328,9 +328,11 @@ func PerformUpdate(ctx context.Context, opts UpdateOptions) (ApplyResult, error)
 		if entryPath == "" {
 			entryPath = filepath.Join(filepath.Dir(runtimeRoot), helperruntime.BinaryName(runtime.GOOS))
 		}
-		if err := candidateupdate.CheckBootstrapEntry(ctx, runtimeRoot, entryPath); err != nil {
-			_ = os.Remove(tmpPath)
-			return ApplyResult{}, err
+		if !opts.CandidateOwnedApply {
+			if err := candidateupdate.CheckBootstrapEntry(ctx, runtimeRoot, entryPath); err != nil {
+				_ = os.Remove(tmpPath)
+				return ApplyResult{}, err
+			}
 		}
 		if target, ok := helperruntime.NormalizeVersion(verNoV); ok && semver.Compare(target, boot.Good) < 0 && opts.CheckDowngrade != nil {
 			if err := opts.CheckDowngrade(ctx, tmpPath, target); err != nil {

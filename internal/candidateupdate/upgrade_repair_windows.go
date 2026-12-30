@@ -104,7 +104,7 @@ func scheduleUpgradeRepair(p updatestate.Pending) error {
 	}
 
 	var pid uint32
-	for _, entry := range upgradeEntries(p) {
+	for _, entry := range upgradeEntries(p.EntryPath) {
 		var err error
 		pid, err = upgradeLauncherPID(entry)
 		if err != nil {

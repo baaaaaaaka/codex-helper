@@ -23,7 +23,7 @@ func applyWithoutStoreCheck(ctx context.Context, request Context, version string
 }
 
 func reconcileWithoutStoreCheck(request Context, source string) (Result, error) {
-	return reconcileLocked(context.Background(), request, source, nil)
+	return reconcileLocked(context.Background(), request, source, nil, false)
 }
 
 func TestApplyRejectsCandidateHashMismatchBeforeWritingState(t *testing.T) {

@@ -25,8 +25,9 @@ import (
 )
 
 const (
-	ProtocolVersion = 1
-	InternalCommand = "__internal-update-apply"
+	ProtocolVersion       = 1
+	InternalCommand       = "__internal-update-apply"
+	bootstrapRefreshProbe = "--probe-bootstrap-refresh"
 )
 
 type Context = updatestate.Invocation
@@ -58,7 +59,13 @@ func Invoke(ctx context.Context, candidate string, request Context, timeout time
 		return Result{}, err
 	}
 	if err := CheckBootstrapEntry(ctx, request.RuntimeRoot, request.EntryPath); err != nil {
-		return Result{}, err
+		if !errors.Is(err, errBootstrapRefreshRequired) {
+			return Result{}, err
+		}
+		out, probeErr := helperruntime.ProbeExecutable(ctx, candidate, []string{InternalCommand, bootstrapRefreshProbe}, 0)
+		if probeErr != nil || strings.TrimSpace(string(out)) != "1" {
+			return Result{}, err
+		}
 	}
 	if _, err := helperruntime.ReadBoot(request.RuntimeRoot); err != nil {
 		return Result{}, fmt.Errorf("%w: %v", helperruntime.ErrBootstrapState, err)
@@ -105,6 +112,12 @@ func Invoke(ctx context.Context, candidate string, request Context, timeout time
 func HandleInternalCommand(args []string, buildVersion string, stdout io.Writer, stderr io.Writer, check RuntimeCompatibilityCheck) (int, bool) {
 	if len(args) < 2 || args[1] != InternalCommand {
 		return 0, false
+	}
+	if len(args) == 3 && args[2] == bootstrapRefreshProbe {
+		if _, err := fmt.Fprintln(stdout, "1"); err != nil {
+			return 1, true
+		}
+		return 0, true
 	}
 	if code, handled := handleLegacyUpdate(args, buildVersion, stdout, stderr); handled {
 		return code, true
@@ -166,8 +179,10 @@ func apply(ctx context.Context, request Context, buildVersion string, check Runt
 	}
 	var result Result
 	err = helperruntime.WithRootLock(ctx, request.RuntimeRoot, func() error {
-		if err := CheckBootstrapEntry(ctx, request.RuntimeRoot, request.EntryPath); err != nil {
-			return err
+		entryErr := CheckBootstrapEntry(ctx, request.RuntimeRoot, request.EntryPath)
+		refreshEntry := errors.Is(entryErr, errBootstrapRefreshRequired)
+		if entryErr != nil && !refreshEntry {
+			return entryErr
 		}
 		// Validate the final immutable path before changing the default.
 		installed, err := helperruntime.InstallVersion(request.RuntimeRoot, executable, request.TargetVersion, runtime.GOOS, false)
@@ -178,7 +193,7 @@ func apply(ctx context.Context, request Context, buildVersion string, check Runt
 			return err
 		}
 		var reconcileErr error
-		result, reconcileErr = reconcileLocked(ctx, request, executable, check)
+		result, reconcileErr = reconcileLocked(ctx, request, executable, check, refreshEntry)
 		return reconcileErr
 	})
 	if err != nil {
@@ -202,7 +217,7 @@ func CheckNativeBootstrap() error {
 	return nil
 }
 
-func reconcileLocked(ctx context.Context, request Context, source string, check RuntimeCompatibilityCheck) (Result, error) {
+func reconcileLocked(ctx context.Context, request Context, source string, check RuntimeCompatibilityCheck, refreshEntry bool) (Result, error) {
 	boot, err := helperruntime.ReadBoot(request.RuntimeRoot)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %v", helperruntime.ErrBootstrapState, err)
@@ -237,6 +252,11 @@ func reconcileLocked(ctx context.Context, request Context, source string, check 
 			return Result{}, err
 		}
 	}
+	if refreshEntry {
+		if err := refreshBootstrap(ctx, request, installed, boot.Good); err != nil {
+			return Result{}, err
+		}
+	}
 	if err := helperruntime.Activate(request.RuntimeRoot, targetVersion); err != nil {
 		return Result{}, fmt.Errorf("activate target runtime: %w", err)
 	}
@@ -244,6 +264,39 @@ func reconcileLocked(ctx context.Context, request Context, source string, check 
 		return Result{}, err
 	}
 	return Result{Version: strings.TrimPrefix(targetVersion, "v"), RuntimePath: installed, EntryPath: request.EntryPath, Noop: boot.Good == targetVersion}, nil
+}
+
+func refreshBootstrap(ctx context.Context, request Context, installed, currentVersion string) error {
+	if err := CheckBootstrapEntry(ctx, request.RuntimeRoot, installed); err != nil {
+		return fmt.Errorf("candidate cannot refresh the bootstrap: %w", err)
+	}
+	verify := func(staged string) error {
+		out, err := helperruntime.ProbeFreshEntry(ctx, staged)
+		if err != nil {
+			return fmt.Errorf("start current runtime through the replacement bootstrap: %w: %s", err, strings.TrimSpace(string(out)))
+		}
+		if !probeReportsVersion(out, currentVersion) {
+			return fmt.Errorf("replacement bootstrap selected %q, want current runtime %s", strings.TrimSpace(string(out)), currentVersion)
+		}
+		return nil
+	}
+	entries := upgradeEntries(request.EntryPath)
+	// Refresh the primary entry last. If a compatibility entry fails, a
+	// retry still sees that the primary needs refresh.
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		entryErr := CheckBootstrapEntry(ctx, request.RuntimeRoot, entry)
+		if !errors.Is(entryErr, errBootstrapRefreshRequired) {
+			if i == 0 && entryErr != nil {
+				return entryErr
+			}
+			continue
+		}
+		if err := helperruntime.ReplaceUpgradeEntry(installed, entry, verify); err != nil {
+			return fmt.Errorf("refresh entry %s: %w; %w", entry, err, entryErr)
+		}
+	}
+	return CheckBootstrapEntry(ctx, request.RuntimeRoot, request.EntryPath)
 }
 
 func validateContext(request Context, buildVersion string) error {
@@ -336,12 +389,19 @@ func verifyImmutableRuntime(ctx context.Context, runtimePath string, targetVersi
 	if err != nil {
 		return fmt.Errorf("verify immutable runtime %s: %w: %s", runtimePath, err, strings.TrimSpace(string(out)))
 	}
+	if !probeReportsVersion(out, normalizedTarget) {
+		return fmt.Errorf("immutable runtime version output %q does not contain %s", strings.TrimSpace(string(out)), normalizedTarget)
+	}
+	return nil
+}
+
+func probeReportsVersion(out []byte, expected string) bool {
 	for _, field := range strings.Fields(string(out)) {
-		if version, ok := helperruntime.NormalizeVersion(field); ok && version == normalizedTarget {
-			return nil
+		if version, ok := helperruntime.NormalizeVersion(field); ok && version == expected {
+			return true
 		}
 	}
-	return fmt.Errorf("immutable runtime version output %q does not contain %s", strings.TrimSpace(string(out)), normalizedTarget)
+	return false
 }
 
 func readContext(path, id string) (Context, error) {

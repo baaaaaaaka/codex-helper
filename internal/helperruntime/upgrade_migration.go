@@ -116,9 +116,9 @@ func ForwardUpgradeInvocation(root, entry, version string, args []string) (int, 
 }
 
 // ReplaceUpgradeEntry preserves a user symlink and refuses non-CXP files. The
-// caller holds the existing root lock. Windows may defer this exact operation
-// until the old image mapping is released; no permissions are weakened.
-func ReplaceUpgradeEntry(source, entry string) error {
+// caller holds the runtime root lock. verify, when supplied, checks the staged
+// copy in the entry directory before publication.
+func ReplaceUpgradeEntry(source, entry string, verify func(string) error) error {
 	target, err := filepath.EvalSymlinks(entry)
 	if err != nil {
 		return err
@@ -157,7 +157,11 @@ func ReplaceUpgradeEntry(source, entry string) error {
 	if err != nil || info.Path != "github.com/baaaaaaaka/codex-helper/cmd/codex-proxy" {
 		return fmt.Errorf("refuse to replace an unrecognized cxp entry: %s", target)
 	}
-	f, err := os.CreateTemp(filepath.Dir(target), ".cxp-bootstrap-*")
+	pattern := ".cxp-bootstrap-*"
+	if runtime.GOOS == "windows" {
+		pattern += ".exe"
+	}
+	f, err := os.CreateTemp(filepath.Dir(target), pattern)
 	if err != nil {
 		return err
 	}
@@ -172,6 +176,11 @@ func ReplaceUpgradeEntry(source, entry string) error {
 	}
 	if err = copyExecutable(source, name); err != nil {
 		return err
+	}
+	if verify != nil {
+		if err = verify(name); err != nil {
+			return err
+		}
 	}
 	// Recheck after the copy. An updater that changed the entry invalidates
 	// this migration's replacement instead of being silently overwritten.

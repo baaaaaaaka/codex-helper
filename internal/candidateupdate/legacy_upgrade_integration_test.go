@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/baaaaaaaka/codex-helper/internal/core/store"
+	"github.com/baaaaaaaka/codex-helper/internal/helperpath"
 	"github.com/baaaaaaaka/codex-helper/internal/helperruntime"
 )
 
@@ -60,10 +62,16 @@ func buildUpgradeCandidate(t *testing.T, version string) string {
 
 func runUpgradeCLI(t *testing.T, binary string, allowFailure bool, args ...string) []byte {
 	t.Helper()
+	env := append(helperruntime.WithoutRuntimeMarkers(os.Environ()), helperruntime.EnvForce+"=1")
+	return runUpgradeCLIWithEnv(t, binary, env, allowFailure, args...)
+}
+
+func runUpgradeCLIWithEnv(t *testing.T, binary string, env []string, allowFailure bool, args ...string) []byte {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Env = append(helperruntime.WithoutRuntimeMarkers(os.Environ()), helperruntime.EnvForce+"=1")
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil || (err != nil && !allowFailure) {
 		t.Fatalf("%s %v: %v %s", binary, args, err, out)
@@ -118,7 +126,7 @@ func TestCandidateLegacyOriginalUpdaterCompletesSQLiteCutover(t *testing.T) {
 	for _, tc := range []struct {
 		name, source, version string
 		safeBoot, native      bool
-		blocked               bool
+		refresh               bool
 	}{
 		{"legacy-active", fixture, "v0.1.22-rc.96", false, false, false},
 		{"protocol-one", fixture, "v0.1.22-rc.96", true, false, false},
@@ -176,23 +184,16 @@ func TestCandidateLegacyOriginalUpdaterCompletesSQLiteCutover(t *testing.T) {
 				}
 			}
 			args := []string{"--config", config, "upgrade", "--repo", "baaaaaaaka/codex-helper", "--version", "v9.99.0", "--install-path", entry}
-			if tc.blocked {
-				bootPath := filepath.Join(root, helperruntime.BootFile)
-				before, err := os.ReadFile(bootPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				out := runUpgradeCLI(t, entry, true, args...)
-				if !strings.Contains(string(out), "candidate update: bootstrap") || !strings.Contains(string(out), "can roll back a confirmed runtime") {
-					t.Fatalf("candidate allowed unsafe entry: %s", out)
-				}
-				after, err := os.ReadFile(bootPath)
-				if err != nil || !bytes.Equal(before, after) {
-					t.Fatalf("candidate changed the boot selection: %v", err)
-				}
-				return
+			if tc.refresh && runtime.GOOS == "windows" {
+				// Exercise the historical caller with its regular runtime
+				// identity while leaving the physical image free to replace.
+				env := append(helperruntime.WithoutRuntimeMarkers(os.Environ()),
+					helperruntime.EnvRuntime+"=1", helperruntime.EnvRuntimeRoot+"="+root,
+					helperruntime.EnvRuntimeVersion+"="+tc.version, helperruntime.EnvEntryPath+"="+entry)
+				runUpgradeCLIWithEnv(t, helperruntime.VersionPath(root, tc.version, runtime.GOOS), env, false, args...)
+			} else {
+				runUpgradeCLI(t, entry, false, args...)
 			}
-			runUpgradeCLI(t, entry, false, args...)
 			if _, err := os.Stat(filepath.Join(root, helperruntime.BootFile)); !tc.native && !os.IsNotExist(err) {
 				t.Fatalf("native admission preceded old caller's final writes: %v", err)
 			}
@@ -269,7 +270,7 @@ func TestCandidateLegacyOriginalUpdaterCompletesSQLiteCutover(t *testing.T) {
 				t.Fatal("migration cleanup did not converge", err)
 			}
 			wantHash := hex.EncodeToString(digest[:])
-			if tc.native {
+			if tc.native && !tc.refresh {
 				wantHash, err = fileSHA256(tc.source)
 				if err != nil {
 					t.Fatal(err)
@@ -456,7 +457,7 @@ func TestCandidateLegacyNativeReinstallFixesCommandRollback(t *testing.T) {
 	}
 }
 
-func TestCandidateLegacyRejectsUnsafeNativeBootstrap(t *testing.T) {
+func TestCandidateLegacyRefreshesUnsafeNativeBootstrap(t *testing.T) {
 	legacyEnvironment(t)
 	fixture := os.Getenv("CXP_UNSAFE_NATIVE_FIXTURE")
 	if fixture == "" {
@@ -470,19 +471,106 @@ func TestCandidateLegacyRejectsUnsafeNativeBootstrap(t *testing.T) {
 	root := filepath.Join(install, ".cxp-runtime")
 	copyUpgradeBinary(t, fixture, entry)
 	runUpgradeCLI(t, entry, false, "--cxp-install-bootstrap", "--target", entry)
-	before, err := os.ReadFile(filepath.Join(root, helperruntime.BootFile))
+	compat := filepath.Join(install, helperpath.BinaryName(runtime.GOOS))
+	if runtime.GOOS == "windows" {
+		copyUpgradeBinary(t, fixture, compat)
+	} else {
+		if err := os.Rename(entry, compat); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Base(compat), entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bootPath := filepath.Join(root, helperruntime.BootFile)
+	before, err := os.ReadFile(bootPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate := buildUpgradeCandidate(t, "v9.99.0")
-	_, err = Invoke(context.Background(), candidate, Context{
-		TargetVersion: "v9.99.0", RuntimeRoot: root, EntryPath: entry, RequestID: "unsafe-native-entry",
-	}, time.Minute)
-	if err == nil || !strings.Contains(err.Error(), "can roll back a confirmed runtime") {
-		t.Fatalf("unsafe protocol-two bootstrap admitted: %v", err)
+	original, err := fileSHA256(entry)
+	if err != nil {
+		t.Fatal(err)
 	}
-	after, err := os.ReadFile(filepath.Join(root, helperruntime.BootFile))
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("bootstrap rejection changed installed selection: %v", err)
+	assertUnchanged := func() {
+		t.Helper()
+		if after, err := os.ReadFile(bootPath); err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("bootstrap failure changed installed selection: %v", err)
+		}
+		for _, path := range []string{entry, compat} {
+			if hash, err := fileSHA256(path); err != nil || hash != original {
+				t.Fatalf("bootstrap failure changed %s: %s, %v", path, hash, err)
+			}
+		}
+	}
+	candidate := buildUpgradeCandidate(t, "v9.99.0")
+	ctx := context.Background()
+	req := Context{
+		TargetVersion: "v9.99.0", RuntimeRoot: root, EntryPath: entry, RequestID: "unsafe-native-entry",
+	}
+	if _, err := Invoke(ctx, fixture, req, time.Minute); !errors.Is(err, errBootstrapRefreshRequired) {
+		t.Fatalf("historical candidate could activate an unsafe entry: %v", err)
+	}
+	assertUnchanged()
+	req.SourceVersion = "v8.0.0"
+	if _, err := Invoke(ctx, candidate, req, time.Minute); err == nil || !strings.Contains(err.Error(), "active runtime changed") {
+		t.Fatalf("stale update request authorized a refresh: %v", err)
+	}
+	assertUnchanged()
+
+	req.SourceVersion, err = helperruntime.ReadActive(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := helperruntime.VersionPath(root, req.SourceVersion, runtime.GOOS)
+	if err := os.Rename(active, active+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Invoke(ctx, candidate, req, time.Minute); err == nil || !strings.Contains(err.Error(), "start current runtime through the replacement bootstrap") {
+		t.Fatalf("replacement was not checked with the current runtime: %v", err)
+	}
+	assertUnchanged()
+	if err := os.Rename(active+".saved", active); err != nil {
+		t.Fatal(err)
+	}
+	// Model an interruption after replacing the entry and before writing the
+	// new default. Retrying must activate without replacing the entry again.
+	installed := helperruntime.VersionPath(root, req.TargetVersion, runtime.GOOS)
+	if err := helperruntime.WithRootLock(ctx, root, func() error {
+		return refreshBootstrap(ctx, req, installed, req.SourceVersion)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.ReadFile(bootPath); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("refresh changed the boot selection before activation: %v", err)
+	}
+	if out := runUpgradeCLI(t, entry, false, "--version"); !probeReportsVersion(out, req.SourceVersion) {
+		t.Fatalf("refreshed entry could not launch the previous selection: %s", out)
+	}
+	refreshed, err := os.Stat(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := Invoke(ctx, candidate, req, time.Minute); err != nil || result.Version != "9.99.0" {
+		t.Fatalf("refresh failed: %+v %v", result, err)
+	}
+	if info, err := os.Stat(entry); err != nil || !os.SameFile(refreshed, info) {
+		t.Fatalf("activation rewrote the already refreshed entry: %v", err)
+	}
+	wantHash, err := fileSHA256(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{entry, compat} {
+		if hash, err := fileSHA256(path); err != nil || hash != wantHash {
+			t.Fatalf("refreshed bootstrap %s = %s, %v", path, hash, err)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if link, err := os.Readlink(entry); err != nil || link != filepath.Base(compat) {
+			t.Fatalf("entry symlink changed: %s %v", link, err)
+		}
+	}
+	if boot, err := helperruntime.ReadBoot(root); err != nil || boot.Good != "v9.99.0" || boot.Previous != req.SourceVersion {
+		t.Fatalf("refreshed boot selection: %+v %v", boot, err)
 	}
 }

@@ -5,6 +5,7 @@ package candidateupdate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"golang.org/x/mod/semver"
 	"io"
@@ -22,6 +23,10 @@ import (
 )
 
 const legacyUpgradePrefix = "sqlite-bootstrap:"
+
+const minimumSafeBootstrapVersion = "v0.1.23-rc.44"
+
+var errBootstrapRefreshRequired = errors.New("bootstrap refresh required")
 
 func handleLegacyUpdate(args []string, version string, stdout, stderr io.Writer) (int, bool) {
 	legacy := false
@@ -204,7 +209,7 @@ func repairUpgradeEntries(ctx context.Context, p updatestate.Pending) error {
 		if err != nil || current.RequestID != p.RequestID || current.TargetSHA256 != p.TargetSHA256 {
 			return fmt.Errorf("migration repair owner changed: %v", err)
 		}
-		for i, entry := range upgradeEntries(p) {
+		for i, entry := range upgradeEntries(p.EntryPath) {
 			if _, err := os.Lstat(entry); os.IsNotExist(err) {
 				if i != 0 {
 					continue
@@ -219,7 +224,7 @@ func repairUpgradeEntries(ctx context.Context, p updatestate.Pending) error {
 			if err := upgradeEntryAvailable(entry); err != nil {
 				return err
 			}
-			if err := helperruntime.ReplaceUpgradeEntry(p.TargetActive, entry); err != nil {
+			if err := helperruntime.ReplaceUpgradeEntry(p.TargetActive, entry, nil); err != nil {
 				return err
 			}
 		}
@@ -227,10 +232,10 @@ func repairUpgradeEntries(ctx context.Context, p updatestate.Pending) error {
 	})
 }
 
-func upgradeEntries(p updatestate.Pending) []string {
-	entries := []string{p.EntryPath}
+func upgradeEntries(entryPath string) []string {
+	entries := []string{entryPath}
 	for _, name := range []string{helperruntime.BinaryName(runtime.GOOS), helperpath.BinaryName(runtime.GOOS)} {
-		path := filepath.Join(filepath.Dir(p.EntryPath), name)
+		path := filepath.Join(filepath.Dir(entryPath), name)
 		found := false
 		for _, entry := range entries {
 			found = found || samePath(entry, path)
@@ -243,7 +248,7 @@ func upgradeEntries(p updatestate.Pending) []string {
 }
 
 func ownsUpgradeEntry(p updatestate.Pending, entry string) bool {
-	for _, owned := range upgradeEntries(p) {
+	for _, owned := range upgradeEntries(p.EntryPath) {
 		if samePath(owned, entry) {
 			return true
 		}
@@ -282,10 +287,10 @@ func checkBootstrapRollbackBehavior(ctx context.Context, entry string) error {
 	fields := strings.Fields(string(out))
 	if len(fields) >= 3 && (fields[0] == "cxp" || fields[0] == "codex-proxy") && fields[1] == "version" {
 		if version, ok := helperruntime.NormalizeVersion(fields[2]); ok {
-			if semver.Compare(version, "v0.1.23-rc.44") >= 0 {
+			if semver.Compare(version, minimumSafeBootstrapVersion) >= 0 {
 				return nil
 			}
-			return fmt.Errorf("bootstrap %s (%s) can roll back a confirmed runtime; use the installer to refresh the entry", entry, version)
+			return fmt.Errorf("%w: bootstrap %s (%s) can roll back a confirmed runtime; use the installer to refresh the entry", errBootstrapRefreshRequired, entry, version)
 		}
 	}
 	return fmt.Errorf("unknown bootstrap version for %s (%q); use the installer to refresh the entry", entry, out)
@@ -348,7 +353,7 @@ func cleanupObsoleteForwarder(ctx context.Context, root, entry string) error {
 		if _, err := migrationPending(root); !os.IsNotExist(err) {
 			return err
 		}
-		for i, path := range upgradeEntries(updatestate.Pending{EntryPath: entry}) {
+		for i, path := range upgradeEntries(entry) {
 			if _, err := os.Lstat(path); os.IsNotExist(err) && i != 0 {
 				continue
 			} else if err != nil {
