@@ -38,7 +38,7 @@ Auto-updated by `.github/workflows/codex-release-monitor.yml`.
 | 0.180.0-alpha.2 | pass | pass | pass | pass | pass | pass | 2026-12-16T07:35:53Z |
 | 0.179.0 | pass | pass | pass | pass | pass | pass | 2026-12-30T15:45:28Z |
 | 0.179.0-alpha.3 | pass | not-run | pass | pass | pass | pass | 2026-12-15T16:03:50Z |
-| 0.178.0 | pass | pass | pass | pass | pass | pass | 2026-12-29T04:05:41Z |
+| 0.178.0 | pass | pass | pass | pass | pass | pass | 2027-01-01T10:37:17Z |
 | 0.178.0-alpha.7 | pass | not-run | pass | pass | pass | pass | 2026-12-14T22:01:39Z |
 | 0.178.0-alpha.5 | pass | pass | pass | pass | pass | pass | 2026-12-13T00:43:43Z |
 | 0.178.0-alpha.3 | pass | pass | pass | pass | pass | pass | 2026-12-12T08:55:16Z |
@@ -502,7 +502,7 @@ Auto-updated by `.github/workflows/codex-release-monitor.yml`.
 | 0.133.0-alpha.1 | pass | pass | pass | pass | pass | pass | 2026-05-20T18:40:09Z |
 | 0.132.0 | pass | pass | pass | pass | pass | pass | 2026-05-26T16:36:52Z |
 | 0.132.0-alpha.1 | pass | pass | pass | pass | pass | pass | 2026-05-18T22:54:07Z |
-| 0.131.0 | pass | pass | pass | pass | pass | pass | 2026-12-29T04:05:41Z |
+| 0.131.0 | pass | pass | pass | pass | pass | pass | 2027-01-01T10:37:17Z |
 | 0.131.0-alpha.22 | pass | pass | pass | pass | pass | pass | 2026-05-16T01:48:39Z |
 | 0.131.0-alpha.21 | pass | pass | pass | pass | pass | pass | 2026-05-15T20:38:57Z |
 | 0.131.0-alpha.9 | pass | pass | pass | pass | pass | pass | 2026-05-15T05:47:15Z |
