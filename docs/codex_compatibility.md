@@ -23,7 +23,7 @@ Auto-updated by `.github/workflows/codex-release-monitor.yml`.
 | 0.181.0-alpha.7 | pass | pass | pass | pass | pass | pass | 2026-12-23T11:12:11Z |
 | 0.181.0-alpha.4 | pass | pass | pass | pass | pass | pass | 2026-12-23T04:01:37Z |
 | 0.181.0-alpha.2 | pass | not-run | pass | pass | pass | pass | 2026-12-23T00:42:08Z |
-| 0.180.0 | pass | pass | pass | pass | pass | pass | 2026-12-29T11:54:27Z |
+| 0.180.0 | pass | pass | pass | pass | pass | pass | 2027-01-01T18:48:35Z |
 | 0.180.0-alpha.28 | pass | not-run | pass | pass | pass | pass | 2026-12-22T20:16:34Z |
 | 0.180.0-alpha.25 | pass | pass | pass | pass | pass | pass | 2026-12-22T12:41:36Z |
 | 0.180.0-alpha.21 | pass | pass | pass | pass | pass | pass | 2026-12-22T04:43:54Z |
